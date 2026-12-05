@@ -32,6 +32,10 @@ Playlist.belongsToMany(Media, { through: PlaylistMedia });
 Media.belongsToMany(Playlist, { through: PlaylistMedia });
 Playlist.hasMany(Device);
 Device.belongsTo(Playlist);
+// Teks berjalan (global, tampil di bar semua TV). Urutan tampil = urutan dibuat.
+const Ticker = sequelize.define("Ticker", {
+  text: { type: DataTypes.STRING(300), allowNull: false },
+});
 
 const app = express();
 const server = http.createServer(app);
@@ -430,6 +434,74 @@ app.put("/api/devices/heartbeat/:deviceId", async (req, res) => {
     }
   } catch (error) {
     res.status(500).json({ message: "Heartbeat failed", error: error.message });
+  }
+});
+
+// === TEKS BERJALAN (global) ===
+const TICKER_MAX = 300;
+
+app.get("/api/ticker", async (req, res) => {
+  try {
+    const items = await Ticker.findAll({
+      order: [
+        ["createdAt", "ASC"],
+        ["id", "ASC"],
+      ],
+    });
+    res.json(items);
+  } catch (error) {
+    res.status(500).json({ message: "Gagal mengambil teks berjalan" });
+  }
+});
+
+app.post("/api/ticker", async (req, res) => {
+  try {
+    const text = String(req.body.text ?? "").trim();
+    if (!text || text.length > TICKER_MAX) {
+      return res
+        .status(400)
+        .json({
+          message: `Teks wajib diisi, maksimal ${TICKER_MAX} karakter.`,
+        });
+    }
+    const item = await Ticker.create({ text });
+    io.emit("ticker:updated"); // semua player memuat ulang teks
+    res.status(201).json(item);
+  } catch (error) {
+    res.status(500).json({ message: "Gagal menyimpan teks berjalan" });
+  }
+});
+
+app.put("/api/ticker/:id", async (req, res) => {
+  try {
+    const text = String(req.body.text ?? "").trim();
+    if (!text || text.length > TICKER_MAX) {
+      return res
+        .status(400)
+        .json({
+          message: `Teks wajib diisi, maksimal ${TICKER_MAX} karakter.`,
+        });
+    }
+    const item = await Ticker.findByPk(req.params.id);
+    if (!item) return res.status(404).json({ message: "Teks tidak ditemukan" });
+    item.text = text;
+    await item.save();
+    io.emit("ticker:updated");
+    res.json(item);
+  } catch (error) {
+    res.status(500).json({ message: "Gagal menyimpan teks berjalan" });
+  }
+});
+
+app.delete("/api/ticker/:id", async (req, res) => {
+  try {
+    const item = await Ticker.findByPk(req.params.id);
+    if (!item) return res.status(404).json({ message: "Teks tidak ditemukan" });
+    await item.destroy();
+    io.emit("ticker:updated");
+    res.status(200).send("Teks berhasil dihapus.");
+  } catch (error) {
+    res.status(500).json({ message: "Gagal menghapus teks berjalan" });
   }
 });
 

@@ -9,6 +9,7 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import DashboardLayout from "./layouts/DashboardLayout";
 import DeviceManager from "./pages/DeviceManager";
 import PlaylistAndMedia from "./pages/PlaylistAndMedia";
+import TickerManager from "./pages/TickerManager";
 import PlayerPage from "./pages/PlayerPage";
 
 import "./App.css";
@@ -36,6 +37,7 @@ function App() {
           {/* Rute-rute ini akan dirender di dalam <Outlet /> DashboardLayout */}
           <Route index element={<DeviceManager />} />
           <Route path="media" element={<PlaylistAndMedia />} />
+          <Route path="ticker" element={<TickerManager />} />
         </Route>
       </Routes>
       <ToastContainer position="top-right" autoClose={3000} />

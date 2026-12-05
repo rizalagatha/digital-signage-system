@@ -390,6 +390,7 @@ function PlayerPage() {
   const [error, setError] = useState("");
   const [isMuted, setIsMuted] = useState(true);
   const [orientation, setOrientation] = useState(null); // null = tanpa bingkai
+  const [tickerTexts, setTickerTexts] = useState([]);
   const [playback, dispatch] = useReducer(playbackReducer, initialPlayback);
 
   const socketRef = useRef(null);
@@ -429,6 +430,21 @@ function PlayerPage() {
     [deviceId],
   );
 
+  // Teks berjalan (global). Gagal ambil: tetap pakai teks terakhir.
+  const fetchTicker = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/ticker`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const next = data.map((t) => t.text);
+      setTickerTexts((prev) =>
+        JSON.stringify(prev) === JSON.stringify(next) ? prev : next,
+      );
+    } catch (err) {
+      console.error("Gagal memuat teks berjalan:", err);
+    }
+  }, []);
+
   const debouncedFetchPlaylist = useMemo(
     () =>
       debounce(() => fetchPlaylist(true), 2000, {
@@ -441,6 +457,7 @@ function PlayerPage() {
   // Koneksi, heartbeat, dan sinyal update playlist
   useEffect(() => {
     fetchPlaylist();
+    fetchTicker();
     const socket = io(API_BASE_URL);
     let hasConnectedBefore = false;
 
@@ -448,9 +465,14 @@ function PlayerPage() {
       console.log("Terhubung via WebSocket, mengirim ID:", deviceId);
       socket.emit("player:join", deviceId);
       // Sambung ulang setelah putus: mungkin ada update yang terlewat
-      if (hasConnectedBefore) debouncedFetchPlaylist();
+      if (hasConnectedBefore) {
+        debouncedFetchPlaylist();
+        fetchTicker();
+      }
       hasConnectedBefore = true;
     });
+
+    socket.on("ticker:updated", fetchTicker);
 
     socket.on("playlist:updated", () => {
       console.log("Sinyal update diterima, memuat ulang playlist...");
@@ -464,6 +486,7 @@ function PlayerPage() {
     };
     sendHeartbeat();
     const heartbeatInterval = setInterval(sendHeartbeat, 60000);
+    const tickerInterval = setInterval(fetchTicker, 10 * 60 * 1000); // jaga-jaga event terlewat
     const pingInterval = setInterval(() => {
       fetch(`${API_BASE_URL}/api/ping`).catch(() => {});
     }, 30000);
@@ -475,9 +498,10 @@ function PlayerPage() {
       clearTimeout(retryRef.current);
       clearInterval(heartbeatInterval);
       clearInterval(pingInterval);
+      clearInterval(tickerInterval);
       socket.disconnect();
     };
-  }, [deviceId, fetchPlaylist, debouncedFetchPlaylist]);
+  }, [deviceId, fetchPlaylist, fetchTicker, debouncedFetchPlaylist]);
 
   // Service Worker lama (cache media) sudah tidak dipakai: bersihkan
   useEffect(() => {
@@ -644,7 +668,9 @@ function PlayerPage() {
         ))}
       </div>
 
-      {orientation && <SignageBar orientation={orientation} />}
+      {orientation && (
+        <SignageBar orientation={orientation} messages={tickerTexts} />
+      )}
     </div>
   );
 }

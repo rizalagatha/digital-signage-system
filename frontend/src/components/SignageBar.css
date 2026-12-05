@@ -62,11 +62,64 @@
   white-space: nowrap;
 }
 
+/* Teks berjalan */
 .signage-bar__ticker {
+  position: relative;
+  display: flex;
+  align-items: center;
   flex: 1;
   min-width: 0;
   height: 100%;
   overflow: hidden;
+}
+
+.signage-ticker__track {
+  display: flex;
+  flex: none;
+  width: max-content;
+  will-change: transform;
+  animation: signage-ticker-scroll linear infinite;
+}
+
+@keyframes signage-ticker-scroll {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(calc(-1 * var(--shift)), 0, 0);
+  }
+}
+
+.signage-ticker__group {
+  display: flex;
+  flex: none;
+}
+
+.signage-ticker__item,
+.signage-ticker__static {
+  font-size: 3.2vh;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.signage-ticker__item {
+  display: inline-flex;
+  align-items: center;
+}
+
+.signage-ticker__dot {
+  display: inline-block;
+  width: 1.1vh;
+  height: 1.1vh;
+  margin: 0 3vh;
+  border-radius: 50%;
+  background: #b71c1c;
+}
+
+.signage-ticker__static {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
 
 .signage-bar__clock {
