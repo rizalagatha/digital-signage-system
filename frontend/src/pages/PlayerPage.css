@@ -93,11 +93,25 @@
   transition:
     transform 0.2s ease,
     background-color 0.2s ease;
+  transform: rotate(var(--rot, 0deg));
 }
 
 .unmute-button:hover {
   background-color: var(--primary-color, #1a73e8);
-  transform: scale(1.1);
+  transform: rotate(var(--rot, 0deg)) scale(1.1);
+}
+
+/* Dengan bingkai: tombol berdiri di atas bar (sisi materi), ikon diputar agar tegak
+   mengikuti arah bar */
+.unmute-button--right {
+  right: calc(var(--bar) + var(--edge-safe) + 30px);
+  --rot: -90deg;
+}
+
+.unmute-button--left {
+  right: auto;
+  left: calc(var(--bar) + var(--edge-safe) + 30px);
+  --rot: 90deg;
 }
 
 .error-overlay {

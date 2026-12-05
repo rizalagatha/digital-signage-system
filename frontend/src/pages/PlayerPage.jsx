@@ -614,17 +614,15 @@ function PlayerPage() {
         },
       ];
 
-  // Tombol unmute hanya untuk perangkat tanpa bingkai (desktop) atau ?preview=1
-  const showUnmute =
-    current.type === "video" &&
-    isMuted &&
-    (!orientation ||
-      new URLSearchParams(window.location.search).get("preview") === "1");
+  const showUnmute = current.type === "video" && isMuted;
 
   return (
     <div className="player-container">
       {showUnmute && (
-        <button onClick={handleUnmute} className="unmute-button">
+        <button
+          onClick={handleUnmute}
+          className={`unmute-button ${orientation ? `unmute-button--${orientation}` : ""}`}
+        >
           🔇
         </button>
       )}
