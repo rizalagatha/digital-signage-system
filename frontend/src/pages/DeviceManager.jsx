@@ -98,12 +98,12 @@ function DeviceManager() {
 
   const getDeviceStatus = (lastSeen) => {
     if (!lastSeen)
-      return { text: "Offline", color: "#6c757d", timeAgo: "Belum pernah" };
+      return { text: "Offline", color: "#9e9e9e", timeAgo: "Belum pernah" };
     const lastSeenDate = new Date(lastSeen);
     const diffMinutes = (now - lastSeenDate) / (1000 * 60);
     const status =
       diffMinutes < 5
-        ? { text: "Online", color: "#1e8e3e" }
+        ? { text: "Online", color: "#2e7d32" }
         : { text: "Offline", color: "#d93025" };
     const timeAgo =
       diffMinutes < 1
@@ -199,8 +199,8 @@ function DeviceManager() {
       text: "Perangkat ini akan dihapus secara permanen!",
       icon: "warning",
       showCancelButton: true,
-      confirmButtonColor: "#d33",
-      cancelButtonColor: "#3085d6",
+      confirmButtonColor: "#b71c1c",
+      cancelButtonColor: "#6f6663",
       confirmButtonText: "Ya, hapus!",
       cancelButtonText: "Batal",
     }).then(async (result) => {
@@ -278,8 +278,8 @@ function DeviceManager() {
                   <th>Nama Perangkat</th>
                   <th>ID Unik</th>
                   <th>Terakhir Dilihat</th>
-                  <th style={{ width: "220px" }}>Tugaskan Playlist</th>
-                  <th style={{ width: "220px" }}>Arah Pasang TV</th>
+                  <th style={{ width: "230px" }}>Tugaskan Playlist</th>
+                  <th style={{ width: "230px" }}>Arah Pasang TV</th>
                   <th style={{ textAlign: "center" }}>Aksi</th>
                 </tr>
               </thead>
@@ -345,7 +345,7 @@ function DeviceManager() {
                           onClick={() => handleDeleteDevice(device.id)}
                           className="delete-btn"
                         >
-                          🗑️
+                          <span className="i i-trash" aria-hidden="true" />
                         </button>
                       </td>
                     </tr>

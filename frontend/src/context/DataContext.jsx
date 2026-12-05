@@ -1,4 +1,10 @@
-import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
+import React, {
+  createContext,
+  useState,
+  useContext,
+  useEffect,
+  useCallback,
+} from "react";
 
 const DataContext = createContext();
 
@@ -8,17 +14,16 @@ export const DataProvider = ({ children }) => {
   const [gallery, setGallery] = useState([]);
   const [playlists, setPlaylists] = useState([]);
   const [devices, setDevices] = useState([]);
-  const [isLoading, setIsLoading] = useState(true); 
+  const [isLoading, setIsLoading] = useState(true);
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
+  const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
   const fetchData = useCallback(async () => {
-    setIsLoading(true); 
     try {
       const [mediaRes, playlistRes, deviceRes] = await Promise.all([
         fetch(`${API_BASE_URL}/api/media`),
         fetch(`${API_BASE_URL}/api/playlists`),
-        fetch(`${API_BASE_URL}/api/devices`)
+        fetch(`${API_BASE_URL}/api/devices`),
       ]);
       const mediaData = await mediaRes.json();
       const playlistData = await playlistRes.json();
@@ -27,9 +32,9 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
       setPlaylists(Array.isArray(playlistData) ? playlistData : []);
       setDevices(Array.isArray(deviceData) ? deviceData : []);
     } catch (error) {
-      console.error('Gagal mengambil data:', error);
+      console.error("Gagal mengambil data:", error);
     } finally {
-      setIsLoading(false); 
+      setIsLoading(false);
     }
   }, []);
 
@@ -43,7 +48,7 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
     setPlaylists,
     devices,
     fetchData,
-    isLoading 
+    isLoading,
   };
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;

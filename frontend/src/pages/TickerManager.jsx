@@ -83,8 +83,8 @@ function TickerManager() {
       text: item.text,
       icon: "warning",
       showCancelButton: true,
-      confirmButtonColor: "#d33",
-      cancelButtonColor: "#3085d6",
+      confirmButtonColor: "#b71c1c",
+      cancelButtonColor: "#6f6663",
       confirmButtonText: "Ya, hapus!",
       cancelButtonText: "Batal",
     });
@@ -143,14 +143,14 @@ function TickerManager() {
                       className="delete-btn"
                       title="Ubah"
                     >
-                      ✏️
+                      <span className="i i-edit" aria-hidden="true" />
                     </button>
                     <button
                       onClick={() => handleDelete(item)}
                       className="delete-btn"
                       title="Hapus"
                     >
-                      🗑️
+                      <span className="i i-trash" aria-hidden="true" />
                     </button>
                   </td>
                 </tr>

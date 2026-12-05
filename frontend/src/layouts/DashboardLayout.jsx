@@ -1,118 +1,175 @@
-import React from "react";
-import { Outlet, NavLink, useNavigate } from "react-router-dom";
-import "./DashboardLayout.css"; // Impor file CSS
+/* Memakai token dari App.css */
 
-// Komponen Ikon sederhana untuk UI yang lebih baik
-const TvIcon = () => (
-  <svg
-    xmlns="http://www.w3.org/2000/svg"
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <rect x="2" y="7" width="20" height="15" rx="2" ry="2"></rect>
-    <polyline points="17 2 12 7 7 2"></polyline>
-  </svg>
-);
-const PlaylistIcon = () => (
-  <svg
-    xmlns="http://www.w3.org/2000/svg"
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z"></path>
-    <path d="m10 8 6 4-6 4V8z"></path>
-  </svg>
-);
-const TextIcon = () => (
-  <svg
-    xmlns="http://www.w3.org/2000/svg"
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <polyline points="4 7 4 4 20 4 20 7"></polyline>
-    <line x1="9" y1="20" x2="15" y2="20"></line>
-    <line x1="12" y1="4" x2="12" y2="20"></line>
-  </svg>
-);
-const LogoutIcon = () => (
-  <svg
-    xmlns="http://www.w3.org/2000/svg"
-    width="20"
-    height="20"
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="2"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-  >
-    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
-    <polyline points="16 17 21 12 16 7"></polyline>
-    <line x1="21" y1="12" x2="9" y2="12"></line>
-  </svg>
-);
-
-function DashboardLayout() {
-  const navigate = useNavigate();
-
-  const handleLogout = () => {
-    localStorage.removeItem("isLoggedIn");
-    navigate("/login");
-  };
-
-  return (
-    <div className="dashboard-layout">
-      {/* --- SIDEBAR NAVIGASI --- */}
-      <aside className="sidebar">
-        <div className="sidebar-header">
-          <h1 className="logo">Signage Kaosan</h1>
-        </div>
-        <nav className="sidebar-nav">
-          <NavLink to="/" end className="nav-link">
-            <TvIcon />
-            <span>Perangkat TV</span>
-          </NavLink>
-          <NavLink to="/media" className="nav-link">
-            <PlaylistIcon />
-            <span>Playlist & Media</span>
-          </NavLink>
-          <NavLink to="/ticker" className="nav-link">
-            <TextIcon />
-            <span>Teks Berjalan</span>
-          </NavLink>
-        </nav>
-        <div className="sidebar-footer">
-          <button onClick={handleLogout} className="logout-button">
-            <LogoutIcon />
-            <span>Logout</span>
-          </button>
-        </div>
-      </aside>
-
-      {/* --- KONTEN UTAMA HALAMAN --- */}
-      <main className="main-content">
-        <Outlet />
-      </main>
-    </div>
-  );
+.dashboard-layout {
+  display: flex;
+  min-height: 100vh;
+  background: var(--background-page);
 }
 
-export default DashboardLayout;
+/* ---------- Sidebar ---------- */
+.sidebar {
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  width: 232px;
+  height: 100vh;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 12px;
+  background: var(--background-card);
+  border-right: 1px solid var(--border-color-light);
+}
+
+.sidebar-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px 16px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border-color-light);
+}
+
+.sidebar-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+}
+
+.logo {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.logo small {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-grow: 1;
+}
+
+.nav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--border-radius-md);
+  color: var(--text-secondary);
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.nav-link:hover {
+  background: var(--background-hover);
+  color: var(--text-primary);
+}
+
+.nav-link.active {
+  background: var(--tint-btn);
+  color: var(--primary-color);
+  font-weight: 600;
+}
+
+/* Penanda aktif: garis merah di tepi kiri */
+.nav-link.active::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--primary-color);
+}
+
+.nav-link.active svg {
+  stroke: var(--primary-color);
+}
+
+.sidebar-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color-light);
+}
+
+.logout-button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: var(--border-radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.logout-button:hover {
+  background: var(--tint-btn);
+  color: var(--primary-color);
+}
+
+.logout-button:hover svg {
+  stroke: var(--primary-color);
+}
+
+/* ---------- Konten ---------- */
+.main-content {
+  flex-grow: 1;
+  min-width: 0;
+}
+
+/* Layar sempit: sidebar jadi bar atas */
+@media (max-width: 860px) {
+  .dashboard-layout {
+    flex-direction: column;
+  }
+  .sidebar {
+    position: static;
+    width: 100%;
+    height: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--border-color-light);
+  }
+  .sidebar-header {
+    padding: 0;
+    margin: 0;
+    border: none;
+  }
+  .sidebar-nav {
+    flex-direction: row;
+    overflow-x: auto;
+  }
+  .nav-link span {
+    display: none;
+  }
+  .nav-link.active::before {
+    display: none;
+  }
+  .sidebar-footer {
+    margin: 0;
+    padding: 0;
+    border: none;
+  }
+  .logout-button span {
+    display: none;
+  }
+}

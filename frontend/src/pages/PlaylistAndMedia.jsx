@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useData } from "../context/DataContext";
 import {
   DndContext,
   closestCenter,
+  KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
@@ -10,6 +11,7 @@ import {
 import {
   arrayMove,
   SortableContext,
+  sortableKeyboardCoordinates,
   useSortable,
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
@@ -19,14 +21,93 @@ import axios from "axios";
 import LoadingSpinner from "../components/LoadingSpinner";
 import Swal from "sweetalert2";
 import withReactContent from "sweetalert2-react-content";
-import "./PlaylistAndMedia.css"; // Impor file CSS
+import "./PlaylistAndMedia.css";
 
 const MySwal = withReactContent(Swal);
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
-// --- SUB-KOMPONEN ---
+const DEFAULT_IMAGE_SEC = 10; // durasi awal gambar yang baru ditambahkan
+const MAX_IMAGE_SEC = 600;
 
-const SortablePlaylistItem = React.memo(
-  ({ id, item, onRemoveItem, onPreviewClick, onDurationChange, index }) => {
+const fixDuration = (value) => {
+  const n = parseInt(value, 10);
+  if (Number.isNaN(n) || n < 1) return DEFAULT_IMAGE_SEC;
+  return Math.min(n, MAX_IMAGE_SEC);
+};
+
+const toItems = (playlist) =>
+  (playlist?.Media || []).map((media) => ({
+    ...media,
+    duration: media.PlaylistMedia?.duration || DEFAULT_IMAGE_SEC,
+  }));
+
+const sameItems = (a, b) =>
+  a.length === b.length &&
+  a.every(
+    (item, i) =>
+      item.id === b[i].id &&
+      fixDuration(item.duration) === fixDuration(b[i].duration),
+  );
+
+const formatSeconds = (total) => {
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m > 0 ? `${m} mnt ${s} dtk` : `${s} dtk`;
+};
+
+const confirmDialog = async (title, text, confirmText) => {
+  const result = await MySwal.fire({
+    title,
+    text,
+    icon: "warning",
+    showCancelButton: true,
+    confirmButtonColor: "#b71c1c",
+    cancelButtonColor: "#6f6663",
+    confirmButtonText: confirmText,
+    cancelButtonText: "Batal",
+  });
+  return result.isConfirmed;
+};
+
+// ---------- Thumbnail ----------
+// Video baru dimuat saat kartunya masuk layar, supaya membuka galeri tidak
+// menarik puluhan file video sekaligus dari server.
+const MediaThumb = React.memo(({ item }) => {
+  const ref = useRef(null);
+  const [visible, setVisible] = useState(
+    () => item.type !== "video" || !("IntersectionObserver" in window),
+  );
+
+  useEffect(() => {
+    if (visible || !ref.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, [visible]);
+
+  return (
+    <div ref={ref} className="thumb">
+      {item.type === "image" ? (
+        <img src={item.url} loading="lazy" alt={item.filename} />
+      ) : visible ? (
+        <video src={`${item.url}#t=0.5`} preload="metadata" muted playsInline />
+      ) : null}
+      {item.type === "video" && <span className="thumb-play">▶</span>}
+    </div>
+  );
+});
+
+// ---------- Baris playlist ----------
+const SortableRow = React.memo(
+  ({ item, index, onRemove, onPreview, onDuration }) => {
     const {
       attributes,
       listeners,
@@ -34,550 +115,674 @@ const SortablePlaylistItem = React.memo(
       transform,
       transition,
       isDragging,
-    } = useSortable({ id });
-    const style = {
-      transform: CSS.Transform.toString(transform),
-      transition,
-      opacity: isDragging ? 0.5 : 1,
-    };
+    } = useSortable({ id: item.id });
+
     return (
       <div
         ref={setNodeRef}
-        style={style}
-        {...attributes}
-        className="playlist-item"
+        style={{
+          transform: CSS.Transform.toString(transform),
+          transition,
+          opacity: isDragging ? 0.55 : 1,
+        }}
+        className={`pl-row ${isDragging ? "is-dragging" : ""}`}
       >
-        <span
+        <button
+          type="button"
+          className="pl-handle"
+          aria-label={`Geser untuk mengurutkan ${item.filename}`}
+          {...attributes}
           {...listeners}
-          className="drag-handle"
-          title="Geser untuk urutkan"
         >
           ⠿
-        </span>
-        <div
-          onClick={() => onPreviewClick(item)}
-          className="playlist-item-info"
+        </button>
+        <span className="pl-index">{index + 1}</span>
+        <button
+          type="button"
+          className="pl-thumb"
+          onClick={() => onPreview(item)}
+          aria-label={`Pratinjau ${item.filename}`}
         >
-          <div className="playlist-item-thumbnail">
-            {item.type === "image" ? (
-              <img
-                src={item.url}
-                loading="lazy"
-                alt={item.filename}
-                className="media-thumbnail-img"
-              />
-            ) : (
-              <video
-                src={item.url}
-                preload="metadata"
-                muted
-                className="media-thumbnail-img"
-              />
-            )}
-          </div>
-          <span className="playlist-item-filename" title={item.filename}>
+          <MediaThumb item={item} />
+        </button>
+        <div className="pl-info">
+          <span className="pl-name" title={item.filename}>
             {item.filename}
           </span>
+          <span className="pl-meta">
+            {item.type === "image" ? "Gambar" : "Video, tayang sampai selesai"}
+          </span>
         </div>
-        <div className="playlist-item-controls">
-          {item.type === "image" && (
+        {item.type === "image" && (
+          <label className="pl-duration">
             <input
               type="number"
+              min="1"
+              max={MAX_IMAGE_SEC}
               value={item.duration}
-              onChange={(e) => onDurationChange(index, e.target.value)}
-              className="duration-input"
-              onClick={(e) => e.stopPropagation()} // Mencegah preview terbuka saat klik durasi
+              onChange={(e) => onDuration(item.id, e.target.value)}
+              onBlur={() => onDuration(item.id, fixDuration(item.duration))}
+              aria-label={`Durasi ${item.filename} dalam detik`}
             />
-          )}
-          <button
-            onClick={() => onRemoveItem(item.id)}
-            className="remove-item-btn"
-            title="Hapus dari playlist"
-          >
-            ×
-          </button>
-        </div>
+            <span>dtk</span>
+          </label>
+        )}
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={() => onRemove(item.id)}
+          title="Keluarkan dari playlist"
+          aria-label={`Keluarkan ${item.filename} dari playlist`}
+        >
+          ×
+        </button>
       </div>
     );
-  }
+  },
 );
 
-const GalleryItem = React.memo(
-  ({ item, onAddItem, onDeleteItem, onPreviewItem }) => (
-    <div className="gallery-item-card">
-      <div
-        onClick={() => onPreviewItem(item)}
-        className="gallery-item-thumbnail"
+// ---------- Kartu galeri ----------
+const GalleryCard = React.memo(
+  ({ item, inPlaylist, canAdd, onAdd, onDelete, onPreview }) => (
+    <div className="g-card">
+      <button
+        type="button"
+        className="g-thumb"
+        onClick={() => onPreview(item)}
+        aria-label={`Pratinjau ${item.filename}`}
       >
-        {item.type === "image" ? (
-          <img
-            src={item.url}
-            loading="lazy"
-            alt={item.filename}
-            className="media-thumbnail-img"
-          />
-        ) : (
-          <>
-            <video
-              src={item.url}
-              preload="metadata"
-              muted
-              className="media-thumbnail-img"
-            />
-            <div className="video-icon-overlay">▶</div>
-          </>
-        )}
-        <div className="thumbnail-overlay">
-          <span className="preview-icon">👁️</span>
-        </div>
-      </div>
-      <p className="gallery-item-filename" title={item.filename}>
+        <MediaThumb item={item} />
+        <span className="g-type">
+          {item.type === "image" ? "Gambar" : "Video"}
+        </span>
+      </button>
+      <p className="g-name" title={item.filename}>
         {item.filename}
       </p>
-      <div className="gallery-item-actions">
+      <div className="g-actions">
+        {inPlaylist ? (
+          <span className="g-added">✓ Sudah di playlist</span>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-tonal btn-sm"
+            disabled={!canAdd}
+            onClick={() => onAdd(item)}
+          >
+            + Tambah
+          </button>
+        )}
         <button
-          onClick={() => onAddItem(item.id)}
-          className="add-to-playlist-btn"
-          title="Tambah ke playlist aktif"
-        >
-          + Tambah
-        </button>
-        <button
-          onClick={() => onDeleteItem(item.id)}
-          className="delete-media-btn"
+          type="button"
+          className="icon-btn"
+          onClick={() => onDelete(item)}
           title="Hapus media permanen"
+          aria-label={`Hapus ${item.filename} permanen`}
         >
-          Hapus
+          <span className="i i-trash" aria-hidden="true" />
         </button>
       </div>
     </div>
-  )
+  ),
 );
 
-// --- KOMPONEN UTAMA ---
+// ---------- Halaman ----------
 function PlaylistAndMedia() {
-  const { gallery, playlists, fetchData, isLoading } = useData();
-  const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
+  const { gallery, playlists, devices, fetchData, isLoading } = useData();
 
-  const [selectedPlaylist, setSelectedPlaylist] = useState(null);
-  const [playlistItems, setPlaylistItems] = useState([]);
-  const [newPlaylistName, setNewPlaylistName] = useState("");
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [uploadProgress, setUploadProgress] = useState(0);
-  const [previewingMedia, setPreviewingMedia] = useState(null);
-  const [playlistSearch, setPlaylistSearch] = useState("");
+  const [selectedId, setSelectedId] = useState(null);
+  // null = belum ada perubahan; selain itu daftar item yang sedang diedit
+  const [draft, setDraft] = useState(null);
+  const [newName, setNewName] = useState("");
   const [mediaSearch, setMediaSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [uploads, setUploads] = useState([]);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [previewing, setPreviewing] = useState(null);
 
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
   );
 
+  const selected =
+    playlists.find((p) => p.id === selectedId) ?? playlists[0] ?? null;
+  const serverItems = useMemo(() => toItems(selected), [selected]);
+  const items = draft ?? serverItems;
+  const dirty = draft !== null && !sameItems(draft, serverItems);
+
+  const usedByDevices = (playlistId) =>
+    devices.filter((d) => d.PlaylistId === playlistId);
+
+  // Peringatan bila halaman ditutup saat ada perubahan yang belum disimpan
   useEffect(() => {
-    if (selectedPlaylist && playlists) {
-      const updatedPlaylist = playlists.find(
-        (p) => p.id === selectedPlaylist.id
-      );
-      if (updatedPlaylist?.Media) {
-        const itemsWithDuration = updatedPlaylist.Media.map((media) => ({
-          ...media,
-          duration: media.PlaylistMedia?.duration || 5,
-        }));
-        setPlaylistItems(itemsWithDuration);
-      } else {
-        setPlaylistItems([]);
-      }
-    } else {
-      setPlaylistItems([]);
-    }
-  }, [selectedPlaylist, playlists]);
+    if (!dirty) return;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
-  const handleFileChange = (event) => setSelectedFile(event.target.files[0]);
+  useEffect(() => {
+    if (!previewing) return;
+    const onKey = (e) => e.key === "Escape" && setPreviewing(null);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [previewing]);
 
-  const handleUpload = async () => {
-    if (!selectedFile) return toast.warn("Pilih file terlebih dahulu!");
-    const formData = new FormData();
-    formData.append("mediafile", selectedFile);
+  // ----- Perubahan lokal pada isi playlist (disimpan sekali lewat tombol Simpan) -----
+  const edit = (fn) => setDraft((prev) => fn(prev ?? serverItems));
+
+  const addItem = (media) => {
+    if (!selected) return toast.warn("Buat atau pilih playlist dulu.");
+    edit((list) =>
+      list.some((i) => i.id === media.id)
+        ? list
+        : [...list, { ...media, duration: DEFAULT_IMAGE_SEC }],
+    );
+  };
+
+  const removeItem = (id) => edit((list) => list.filter((i) => i.id !== id));
+
+  const changeDuration = (id, value) =>
+    edit((list) =>
+      list.map((i) => (i.id === id ? { ...i, duration: value } : i)),
+    );
+
+  const handleDragEnd = ({ active, over }) => {
+    if (!over || active.id === over.id) return;
+    edit((list) => {
+      const from = list.findIndex((i) => i.id === active.id);
+      const to = list.findIndex((i) => i.id === over.id);
+      return arrayMove(list, from, to);
+    });
+  };
+
+  const selectPlaylist = async (id) => {
+    if (id === selected?.id) return;
+    if (
+      dirty &&
+      !(await confirmDialog(
+        "Buang perubahan?",
+        "Perubahan pada playlist ini belum disimpan.",
+        "Ya, buang",
+      ))
+    )
+      return;
+    setDraft(null);
+    setSelectedId(id);
+  };
+
+  const saveChanges = async () => {
+    if (!selected || !dirty) return;
+    setIsSaving(true);
     try {
-      await axios.post(`${API_BASE_URL}/api/upload`, formData, {
-        onUploadProgress: (e) =>
-          setUploadProgress(Math.round((e.loaded * 100) / e.total)),
+      const res = await fetch(`${API_BASE_URL}/api/playlists/${selected.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: items.map((i) => ({
+            mediaId: i.id,
+            duration: fixDuration(i.duration),
+          })),
+        }),
       });
-      toast.success("File berhasil di-upload!");
+      if (!res.ok) throw new Error();
       await fetchData();
-    } catch (error) {
-      toast.error(error.response?.data?.message || "Gagal mengunggah file.");
+      setDraft(null);
+      toast.success("Playlist tersimpan. TV akan memperbarui otomatis.");
+    } catch {
+      toast.error("Gagal menyimpan playlist.");
     } finally {
-      setSelectedFile(null);
-      if (document.getElementById("file-input"))
-        document.getElementById("file-input").value = null;
-      setUploadProgress(0);
+      setIsSaving(false);
     }
   };
 
-  const handleCreatePlaylist = async (e) => {
+  // ----- Playlist -----
+  const createPlaylist = async (e) => {
     e.preventDefault();
-    if (!newPlaylistName)
-      return toast.warn("Nama playlist tidak boleh kosong!");
+    const name = newName.trim();
+    if (!name) return;
     try {
       const res = await fetch(`${API_BASE_URL}/api/playlists`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newPlaylistName }),
+        body: JSON.stringify({ name }),
       });
-      if (!res.ok) throw new Error("Gagal membuat playlist");
-      toast.success(`Playlist "${newPlaylistName}" berhasil dibuat!`);
-      setNewPlaylistName("");
+      if (!res.ok) throw new Error();
+      const created = await res.json().catch(() => null);
+      setNewName("");
+      setDraft(null);
+      setSelectedId(created?.id ?? null);
       await fetchData();
-    } catch (error) {
-      toast.error(error.message || "Gagal terhubung ke server.");
+      toast.success(`Playlist "${name}" dibuat.`);
+    } catch {
+      toast.error("Gagal membuat playlist.");
     }
   };
 
-  const handleDeletePlaylist = async (playlistId) => {
-    const result = await MySwal.fire({
-      title: "Anda Yakin?",
-      text: "Playlist yang dihapus tidak bisa dikembalikan!",
-      icon: "warning",
-      showCancelButton: true,
-      confirmButtonColor: "#d33",
-      confirmButtonText: "Ya, hapus!",
-      cancelButtonText: "Batal",
-    });
-    if (result.isConfirmed) {
-      try {
-        await fetch(`${API_BASE_URL}/api/playlists/${playlistId}`, {
-          method: "DELETE",
-        });
-        MySwal.fire(
-          "Dihapus!",
-          "Playlist Anda telah berhasil dihapus.",
-          "success"
-        );
-        setSelectedPlaylist(null);
-        fetchData();
-      } catch {
-        MySwal.fire(
-          "Gagal!",
-          "Terjadi kesalahan saat menghapus playlist.",
-          "error"
-        );
+  const deletePlaylist = async (pl) => {
+    const tvs = usedByDevices(pl.id);
+    const note = tvs.length
+      ? ` Dipakai ${tvs.length} TV (${tvs.map((d) => d.name).join(", ")}); TV itu tidak punya playlist lagi sampai kamu tetapkan yang baru.`
+      : "";
+    if (
+      !(await confirmDialog(
+        `Hapus playlist "${pl.name}"?`,
+        `Playlist yang dihapus tidak bisa dikembalikan.${note}`,
+        "Ya, hapus",
+      ))
+    )
+      return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/playlists/${pl.id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error();
+      if (pl.id === selected?.id) {
+        setDraft(null);
+        setSelectedId(null);
       }
+      await fetchData();
+      toast.info("Playlist dihapus.");
+    } catch {
+      toast.error("Gagal menghapus playlist.");
     }
   };
 
-  const handleDeleteMedia = async (mediaId) => {
-    const result = await MySwal.fire({
-      title: "Anda Yakin?",
-      text: "Media ini akan dihapus permanen!",
-      icon: "warning",
-      showCancelButton: true,
-      confirmButtonColor: "#d33",
-      confirmButtonText: "Ya, hapus!",
-      cancelButtonText: "Batal",
-    });
-    if (result.isConfirmed) {
+  // ----- Media -----
+  const deleteMedia = async (media) => {
+    const usedIn = playlists.filter((pl) =>
+      pl.Media?.some((m) => m.id === media.id),
+    );
+    const note = usedIn.length
+      ? ` Media ini dipakai di: ${usedIn.map((p) => p.name).join(", ")}.`
+      : "";
+    if (
+      !(await confirmDialog(
+        "Hapus media permanen?",
+        `"${media.filename}" tidak bisa dikembalikan.${note}`,
+        "Ya, hapus",
+      ))
+    )
+      return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/media/${media.id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) throw new Error();
+      setDraft((prev) => prev && prev.filter((i) => i.id !== media.id));
+      await fetchData();
+      toast.success("Media dihapus.");
+    } catch {
+      toast.error("Gagal menghapus media.");
+    }
+  };
+
+  const uploadFiles = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const patch = (i, data) =>
+      setUploads((prev) =>
+        prev.map((u, j) => (j === i ? { ...u, ...data } : u)),
+      );
+    setUploads(
+      files.map((f) => ({ name: f.name, progress: 0, status: "wait" })),
+    );
+
+    let failed = 0;
+    for (let i = 0; i < files.length; i++) {
+      patch(i, { status: "uploading" });
+      const form = new FormData();
+      form.append("mediafile", files[i]);
       try {
-        await fetch(`${API_BASE_URL}/api/media/${mediaId}`, {
-          method: "DELETE",
+        await axios.post(`${API_BASE_URL}/api/upload`, form, {
+          onUploadProgress: (e) =>
+            e.total &&
+            patch(i, { progress: Math.round((e.loaded * 100) / e.total) }),
         });
-        toast.success("Media berhasil dihapus.");
-        await fetchData();
+        patch(i, { status: "done", progress: 100 });
       } catch (error) {
-        toast.error("Gagal menghapus media.", error);
+        failed++;
+        patch(i, {
+          status: "error",
+          error: error.response?.data?.message || "Gagal mengunggah",
+        });
       }
     }
+    await fetchData();
+    if (failed)
+      toast.warn(`${files.length - failed} berhasil, ${failed} gagal.`);
+    else toast.success(`${files.length} file berhasil diunggah.`);
   };
 
-  const handleAddItemToPlaylist = async (mediaId) => {
-    if (!selectedPlaylist)
-      return toast.warn("Pilih sebuah playlist terlebih dahulu!");
-    try {
-      const res = await fetch(
-        `${API_BASE_URL}/api/playlists/${selectedPlaylist.id}/media`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mediaId }),
-        }
-      );
-      if (!res.ok) throw new Error("Gagal menambahkan media.");
-      toast.success("Media berhasil ditambahkan ke playlist!");
-      await fetchData();
-    } catch (error) {
-      toast.error(error.message || "Gagal terhubung ke server.");
-    }
-  };
-
-  const handleRemoveMediaFromPlaylist = async (mediaId) => {
-    if (!selectedPlaylist) return;
-    try {
-      await fetch(
-        `${API_BASE_URL}/api/playlists/${selectedPlaylist.id}/media/${mediaId}`,
-        { method: "DELETE" }
-      );
-      await fetchData();
-      toast.info("Item dihapus dari playlist.");
-    } catch (error) {
-      toast.error("Gagal menghapus item dari playlist.", error);
-    }
-  };
-
-  const handleDurationChange = (index, newDuration) => {
-    const updatedItems = [...playlistItems];
-    updatedItems[index].duration = parseInt(newDuration, 10) || 5;
-    setPlaylistItems(updatedItems);
-  };
-
-  const handleDragEnd = (event) => {
-    const { active, over } = event;
-    if (active && over && active.id !== over.id) {
-      setPlaylistItems((items) => {
-        const oldIndex = items.findIndex((item) => item.id === active.id);
-        const newIndex = items.findIndex((item) => item.id === over.id);
-        return arrayMove(items, oldIndex, newIndex);
-      });
-    }
-  };
-
-  const handleSaveChanges = async () => {
-    if (!selectedPlaylist) return;
-    const itemsToSave = playlistItems.map((item) => ({
-      mediaId: item.id,
-      duration: item.duration,
-    }));
-    const toastId = toast.loading("Menyimpan perubahan...");
-    try {
-      const res = await fetch(
-        `${API_BASE_URL}/api/playlists/${selectedPlaylist.id}`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items: itemsToSave }),
-        }
-      );
-      if (!res.ok) throw new Error("Gagal menyimpan.");
-      toast.update(toastId, {
-        render: "Perubahan berhasil disimpan!",
-        type: "success",
-        isLoading: false,
-        autoClose: 3000,
-      });
-      await fetchData();
-    } catch (error) {
-      toast.update(toastId, {
-        render: "Gagal menyimpan perubahan.",
-        error,
-        type: "error",
-        isLoading: false,
-        autoClose: 3000,
-      });
-    }
-  };
-
-  const filteredPlaylists = playlists.filter((pl) =>
-    pl.name.toLowerCase().includes(playlistSearch.toLowerCase())
+  const isUploading = uploads.some(
+    (u) => u.status === "wait" || u.status === "uploading",
   );
-  const filteredGallery = useMemo(
-    () =>
-      gallery.filter((item) =>
-        item.filename.toLowerCase().includes(mediaSearch.toLowerCase())
-      ),
-    [gallery, mediaSearch]
-  );
+
+  const filteredGallery = useMemo(() => {
+    const q = mediaSearch.trim().toLowerCase();
+    return [...gallery]
+      .sort((a, b) => b.id - a.id) // terbaru dulu
+      .filter(
+        (m) =>
+          (typeFilter === "all" || m.type === typeFilter) &&
+          m.filename.toLowerCase().includes(q),
+      );
+  }, [gallery, mediaSearch, typeFilter]);
+
+  const inPlaylistIds = useMemo(() => new Set(items.map((i) => i.id)), [items]);
+
+  const imageSeconds = items
+    .filter((i) => i.type === "image")
+    .reduce((sum, i) => sum + fixDuration(i.duration), 0);
+  const videoCount = items.filter((i) => i.type === "video").length;
 
   if (isLoading) return <LoadingSpinner />;
 
   return (
-    <>
-      <div className="page-container playlist-media-page">
-        {/* Kolom Kiri */}
-        <div className="column playlist-management-column">
+    <div className="page">
+      <div className="page-header">
+        <div>
+          <h1>Playlist dan media</h1>
+          <p>
+            Pilih playlist, tambahkan media dari galeri, atur urutan dan durasi,
+            lalu simpan.
+          </p>
+        </div>
+      </div>
+
+      <div className="pm-grid">
+        {/* ===== Kiri: playlist dan isinya ===== */}
+        <div className="pm-left">
           <div className="card">
-            <h2>Manajemen Playlist</h2>
-            <form
-              onSubmit={handleCreatePlaylist}
-              className="create-playlist-form"
-            >
+            <div className="card-header">
+              <h2>Playlist ({playlists.length})</h2>
+            </div>
+            <form onSubmit={createPlaylist} className="pm-create">
               <input
                 type="text"
-                placeholder="Nama Playlist Baru..."
-                value={newPlaylistName}
-                onChange={(e) => setNewPlaylistName(e.target.value)}
-                required
+                className="text-input"
+                placeholder="Nama playlist baru"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                aria-label="Nama playlist baru"
               />
-              <button type="submit">Buat</button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={!newName.trim()}
+              >
+                Buat
+              </button>
             </form>
-            <hr />
-            <input
-              type="text"
-              placeholder="Cari playlist..."
-              value={playlistSearch}
-              onChange={(e) => setPlaylistSearch(e.target.value)}
-              className="search-input"
-            />
-            <div className="playlist-list">
-              {filteredPlaylists.map((pl) => (
-                <div
-                  key={pl.id}
-                  onClick={() => setSelectedPlaylist(pl)}
-                  className={`playlist-list-item ${
-                    selectedPlaylist?.id === pl.id ? "active" : ""
-                  }`}
-                >
-                  <span>
-                    {pl.name} ({pl.Media?.length || 0} item)
-                  </span>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeletePlaylist(pl.id);
-                    }}
-                    className="delete-playlist-btn"
-                    title="Hapus playlist"
+            <div className="pm-playlists">
+              {playlists.length === 0 && (
+                <p className="empty-state">
+                  Belum ada playlist. Buat satu di atas.
+                </p>
+              )}
+              {playlists.map((pl) => {
+                const tvCount = usedByDevices(pl.id).length;
+                const active = pl.id === selected?.id;
+                return (
+                  <div
+                    key={pl.id}
+                    className={`pm-playlist ${active ? "active" : ""}`}
                   >
-                    🗑️
-                  </button>
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      className="pm-playlist-main"
+                      onClick={() => selectPlaylist(pl.id)}
+                      aria-pressed={active}
+                    >
+                      <span className="pm-playlist-name">{pl.name}</span>
+                      <span className="pm-playlist-meta">
+                        {pl.Media?.length || 0} item
+                        {tvCount > 0 && ` · dipakai ${tvCount} TV`}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => deletePlaylist(pl)}
+                      title="Hapus playlist"
+                      aria-label={`Hapus playlist ${pl.name}`}
+                    >
+                      <span className="i i-trash" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
-          <div className="card playlist-editor">
-            <h3>
-              Isi Playlist:{" "}
-              {selectedPlaylist
-                ? `"${selectedPlaylist.name}"`
-                : "(Pilih playlist)"}
-            </h3>
+
+          <div className="card pm-editor">
+            <div className="card-header">
+              <div>
+                <h2>{selected ? selected.name : "Isi playlist"}</h2>
+                <p className="pm-summary">
+                  {items.length} item
+                  {imageSeconds > 0 &&
+                    ` · gambar ${formatSeconds(imageSeconds)}`}
+                  {videoCount > 0 && ` + ${videoCount} video`}
+                </p>
+              </div>
+              {dirty && <span className="chip chip-warn">Belum disimpan</span>}
+            </div>
+
             <DndContext
               sensors={sensors}
               collisionDetection={closestCenter}
               onDragEnd={handleDragEnd}
             >
               <SortableContext
-                items={playlistItems.map((i) => i.id)}
+                items={items.map((i) => i.id)}
                 strategy={verticalListSortingStrategy}
               >
-                <div className="playlist-items-container">
-                  {playlistItems.length > 0 ? (
-                    playlistItems.map((item, index) => (
-                      <SortablePlaylistItem
+                <div className="pl-list">
+                  {items.length > 0 ? (
+                    items.map((item, index) => (
+                      <SortableRow
                         key={item.id}
-                        id={item.id}
                         item={item}
                         index={index}
-                        onRemoveItem={handleRemoveMediaFromPlaylist}
-                        onPreviewClick={setPreviewingMedia}
-                        onDurationChange={handleDurationChange}
+                        onRemove={removeItem}
+                        onPreview={setPreviewing}
+                        onDuration={changeDuration}
                       />
                     ))
                   ) : (
                     <p className="empty-state">
-                      Playlist ini kosong. <br /> Tambahkan media dari galeri di
-                      sebelah kanan.
+                      {selected
+                        ? "Playlist ini masih kosong. Klik “+ Tambah” pada media di galeri."
+                        : "Pilih atau buat playlist dulu."}
                     </p>
                   )}
                 </div>
               </SortableContext>
             </DndContext>
-            {selectedPlaylist && (
-              <button onClick={handleSaveChanges} className="save-playlist-btn">
-                Simpan Perubahan
-              </button>
+
+            {selected && (
+              <div className="pm-savebar">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={!dirty || isSaving}
+                  onClick={() => setDraft(null)}
+                >
+                  Batalkan
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!dirty || isSaving}
+                  onClick={saveChanges}
+                >
+                  {isSaving ? "Menyimpan..." : "Simpan playlist"}
+                </button>
+              </div>
             )}
           </div>
         </div>
 
-        {/* Kolom Kanan */}
-        <div className="column media-gallery-column">
-          <div className="card upload-section">
-            <h3>Upload Media Baru</h3>
-            <div className="upload-controls">
-              <input
-                id="file-input"
-                type="file"
-                onChange={handleFileChange}
-                className="file-input"
-              />
-              <button
-                onClick={handleUpload}
-                disabled={!selectedFile || uploadProgress > 0}
-                className="upload-btn"
-              >
-                {uploadProgress > 0
-                  ? `Mengunggah... ${uploadProgress}%`
-                  : "Upload"}
-              </button>
+        {/* ===== Kanan: galeri ===== */}
+        <div className="card pm-gallery">
+          <div className="card-header">
+            <div>
+              <h2>Galeri media ({gallery.length})</h2>
+              <p className="pm-summary">
+                {selected
+                  ? `Menambah ke playlist “${selected.name}”`
+                  : "Pilih playlist untuk menambah media"}
+              </p>
             </div>
-            {uploadProgress > 0 && (
-              <div className="progress-bar">
-                <div
-                  className="progress-bar-inner"
-                  style={{ width: `${uploadProgress}%` }}
-                ></div>
-              </div>
-            )}
           </div>
 
-          <div className="card gallery-section">
-            <h2>Galeri Media</h2>
+          <label
+            className={`dropzone ${isDragOver ? "is-over" : ""}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragOver(true);
+            }}
+            onDragLeave={() => setIsDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragOver(false);
+              if (!isUploading) uploadFiles(e.dataTransfer.files);
+            }}
+          >
             <input
-              type="text"
-              placeholder="Cari media..."
-              value={mediaSearch}
-              onChange={(e) => setMediaSearch(e.target.value)}
-              className="search-input"
+              type="file"
+              multiple
+              accept="image/*,video/*"
+              className="sr-only"
+              disabled={isUploading}
+              onChange={(e) => {
+                uploadFiles(e.target.files);
+                e.target.value = "";
+              }}
             />
-            <div className="gallery-grid">
-              {filteredGallery.length > 0 ? (
-                filteredGallery.map((item) => (
-                  <GalleryItem
-                    key={item.id}
-                    item={item}
-                    onAddItem={handleAddItemToPlaylist}
-                    onDeleteItem={handleDeleteMedia}
-                    onPreviewItem={setPreviewingMedia}
-                  />
-                ))
-              ) : (
-                <p className="empty-state">
-                  Galeri kosong. Silakan upload media baru.
-                </p>
+            <strong>Tarik file ke sini, atau klik untuk memilih</strong>
+            <span>Bisa banyak file sekaligus: gambar dan video</span>
+          </label>
+
+          {uploads.length > 0 && (
+            <div className="upload-box">
+              <ul className="upload-list">
+                {uploads.map((u, i) => (
+                  <li key={i} className={`upload-row is-${u.status}`}>
+                    <span className="upload-name" title={u.name}>
+                      {u.name}
+                    </span>
+                    <span className="upload-state">
+                      {u.status === "wait" && "Menunggu"}
+                      {u.status === "uploading" && `${u.progress}%`}
+                      {u.status === "done" && "Selesai"}
+                      {u.status === "error" && u.error}
+                    </span>
+                    <span className="upload-bar">
+                      <span style={{ width: `${u.progress}%` }} />
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              {!isUploading && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setUploads([])}
+                >
+                  Tutup daftar
+                </button>
               )}
             </div>
+          )}
+
+          <div className="g-toolbar">
+            <input
+              type="text"
+              className="search-input"
+              placeholder="Cari nama media"
+              value={mediaSearch}
+              onChange={(e) => setMediaSearch(e.target.value)}
+              aria-label="Cari media"
+            />
+            <div className="seg" role="group" aria-label="Filter jenis media">
+              {[
+                ["all", "Semua"],
+                ["image", "Gambar"],
+                ["video", "Video"],
+              ].map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={typeFilter === value ? "on" : ""}
+                  aria-pressed={typeFilter === value}
+                  onClick={() => setTypeFilter(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="g-grid">
+            {filteredGallery.length > 0 ? (
+              filteredGallery.map((item) => (
+                <GalleryCard
+                  key={item.id}
+                  item={item}
+                  inPlaylist={inPlaylistIds.has(item.id)}
+                  canAdd={!!selected}
+                  onAdd={addItem}
+                  onDelete={deleteMedia}
+                  onPreview={setPreviewing}
+                />
+              ))
+            ) : (
+              <p className="empty-state">
+                {gallery.length === 0
+                  ? "Galeri masih kosong. Unggah media lewat kotak di atas."
+                  : "Tidak ada media yang cocok."}
+              </p>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Modal Preview */}
-      {previewingMedia && (
-        <div className="modal-overlay" onClick={() => setPreviewingMedia(null)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+      {previewing && (
+        <div className="preview-overlay" onClick={() => setPreviewing(null)}>
+          <div className="preview-box" onClick={(e) => e.stopPropagation()}>
             <button
-              className="modal-close"
-              onClick={() => setPreviewingMedia(null)}
+              type="button"
+              className="preview-close"
+              onClick={() => setPreviewing(null)}
+              aria-label="Tutup pratinjau"
             >
               ×
             </button>
-            {previewingMedia.type === "image" ? (
-              <img
-                src={previewingMedia.url}
-                alt="Preview"
-                className="preview-media"
-              />
+            {previewing.type === "image" ? (
+              <img src={previewing.url} alt={previewing.filename} />
             ) : (
               <video
-                key={previewingMedia.id}
-                src={previewingMedia.url}
+                key={previewing.id}
+                src={previewing.url}
                 controls
                 autoPlay
                 muted
-                className="preview-media"
               />
             )}
+            <p className="preview-name">{previewing.filename}</p>
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }
 
