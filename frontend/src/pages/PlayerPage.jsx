@@ -201,10 +201,11 @@ function MediaLayer({
   onBuffered,
   onDone,
   onFail,
+  onAudioFail,
 }) {
   const [src] = useState(() => sourceFor(item, cache)); // dibekukan saat mount
   const cb = useRef({});
-  cb.current = { onReady, onBuffered, onDone, onFail };
+  cb.current = { onReady, onBuffered, onDone, onFail, onAudioFail };
 
   if (item.type === "video") {
     return (
@@ -264,11 +265,13 @@ function ImageLayer({ item, src, active, visible, muted, cb }) {
     let timer = setTimeout(done, JINGLE_LOAD_SEC * 1000); // audio macet
     let failed = false;
     // Audio gagal diputar (diblokir autoplay / rusak) -> pakai durasi playlist
-    const useFallback = () => {
+    const fallToDuration = (reason) => {
       failed = true;
       clearTimeout(timer);
       timer = setTimeout(done, fallbackMs);
+      cb.current.onAudioFail(reason); // sampai ke Telegram, supaya tahu kenapa senyap
     };
+    const onError = () => fallToDuration("jingle gagal dimuat");
     const onMeta = () => {
       if (failed || !Number.isFinite(audio.duration)) return;
       clearTimeout(timer);
@@ -276,16 +279,18 @@ function ImageLayer({ item, src, active, visible, muted, cb }) {
     };
 
     audio.addEventListener("ended", done);
-    audio.addEventListener("error", useFallback);
+    audio.addEventListener("error", onError);
     audio.addEventListener("loadedmetadata", onMeta);
     if (audio.readyState >= 1) onMeta();
     const playing = audio.play();
-    if (playing && playing.catch) playing.catch(useFallback);
+    if (playing && playing.catch) {
+      playing.catch((e) => fallToDuration(`jingle gagal diputar: ${e.name}`));
+    }
 
     return () => {
       clearTimeout(timer);
       audio.removeEventListener("ended", done);
-      audio.removeEventListener("error", useFallback);
+      audio.removeEventListener("error", onError);
       audio.removeEventListener("loadedmetadata", onMeta);
       audio.pause();
     };
@@ -699,6 +704,9 @@ function PlayerPage() {
                 length: items.length,
                 item: layer.item,
               })
+            }
+            onAudioFail={(reason) =>
+              reportProblem({ url: layer.item.audioUrl }, reason)
             }
             onFail={(reason) => {
               reportProblem(layer.item, reason);
