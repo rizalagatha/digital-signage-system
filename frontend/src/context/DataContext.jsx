@@ -6,8 +6,11 @@ import React, {
   useCallback,
 } from "react";
 
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
+
 const DataContext = createContext();
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const useData = () => useContext(DataContext);
 
 export const DataProvider = ({ children }) => {
@@ -15,8 +18,6 @@ export const DataProvider = ({ children }) => {
   const [playlists, setPlaylists] = useState([]);
   const [devices, setDevices] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
-
-  const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
   const fetchData = useCallback(async () => {
     try {

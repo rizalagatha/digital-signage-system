@@ -27,6 +27,7 @@ const MySwal = withReactContent(Swal);
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
 const DEFAULT_IMAGE_SEC = 10; // durasi awal gambar yang baru ditambahkan
+const GALLERY_PAGE_SIZE = 12; // jumlah kartu galeri per halaman
 const MAX_IMAGE_SEC = 600;
 
 const fixDuration = (value) => {
@@ -240,6 +241,7 @@ function PlaylistAndMedia() {
   const [isDragOver, setIsDragOver] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [previewing, setPreviewing] = useState(null);
+  const [galleryPage, setGalleryPage] = useState(1);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -476,6 +478,21 @@ function PlaylistAndMedia() {
       );
   }, [gallery, mediaSearch, typeFilter]);
 
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredGallery.length / GALLERY_PAGE_SIZE),
+  );
+  // dijepit, supaya tidak nyasar ke halaman kosong setelah menghapus media
+  const currentPage = Math.min(galleryPage, totalPages);
+  const pageItems = useMemo(
+    () =>
+      filteredGallery.slice(
+        (currentPage - 1) * GALLERY_PAGE_SIZE,
+        currentPage * GALLERY_PAGE_SIZE,
+      ),
+    [filteredGallery, currentPage],
+  );
+
   const inPlaylistIds = useMemo(() => new Set(items.map((i) => i.id)), [items]);
 
   const imageSeconds = items
@@ -664,8 +681,8 @@ function PlaylistAndMedia() {
               className="sr-only"
               disabled={isUploading}
               onChange={(e) => {
-                uploadFiles(e.target.files);
-                e.target.value = "";
+                setMediaSearch(e.target.value);
+                setGalleryPage(1);
               }}
             />
             <strong>Tarik file ke sini, atau klik untuk memilih</strong>
@@ -724,7 +741,10 @@ function PlaylistAndMedia() {
                   type="button"
                   className={typeFilter === value ? "on" : ""}
                   aria-pressed={typeFilter === value}
-                  onClick={() => setTypeFilter(value)}
+                  onClick={() => {
+                    setTypeFilter(value);
+                    setGalleryPage(1);
+                  }}
                 >
                   {label}
                 </button>
@@ -734,7 +754,7 @@ function PlaylistAndMedia() {
 
           <div className="g-grid">
             {filteredGallery.length > 0 ? (
-              filteredGallery.map((item) => (
+              pageItems.map((item) => (
                 <GalleryCard
                   key={item.id}
                   item={item}
@@ -753,6 +773,31 @@ function PlaylistAndMedia() {
               </p>
             )}
           </div>
+
+          {filteredGallery.length > GALLERY_PAGE_SIZE && (
+            <nav className="g-pager" aria-label="Halaman galeri">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={currentPage === 1}
+                onClick={() => setGalleryPage(currentPage - 1)}
+              >
+                Sebelumnya
+              </button>
+              <span className="g-pager__info">
+                Halaman {currentPage} dari {totalPages} ·{" "}
+                {filteredGallery.length} media
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={currentPage === totalPages}
+                onClick={() => setGalleryPage(currentPage + 1)}
+              >
+                Berikutnya
+              </button>
+            </nav>
+          )}
         </div>
       </div>
 

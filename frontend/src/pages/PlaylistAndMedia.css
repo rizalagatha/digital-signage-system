@@ -392,6 +392,20 @@
   gap: 12px;
 }
 
+.g-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.g-pager__info {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
 .g-card {
   display: flex;
   flex-direction: column;
