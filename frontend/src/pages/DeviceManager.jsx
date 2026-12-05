@@ -193,6 +193,24 @@ function DeviceManager() {
     }
   };
 
+  const handleSound = async (deviceId, soundEnabled) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/devices/${deviceId}/sound`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ soundEnabled }),
+      });
+
+      if (!res.ok) throw new Error("Gagal menyimpan pengaturan suara");
+
+      toast.info(soundEnabled ? "Suara TV diaktifkan." : "TV dibuat senyap.");
+      await fetchData();
+    } catch (error) {
+      console.error("Gagal menyimpan pengaturan suara", error);
+      toast.error("Gagal menyimpan pengaturan suara.");
+    }
+  };
+
   const handleDeleteDevice = (deviceId) => {
     MySwal.fire({
       title: "Anda Yakin?",
@@ -280,6 +298,7 @@ function DeviceManager() {
                   <th>Terakhir Dilihat</th>
                   <th style={{ width: "230px" }}>Tugaskan Playlist</th>
                   <th style={{ width: "230px" }}>Arah Pasang TV</th>
+                  <th style={{ width: "110px", textAlign: "center" }}>Suara</th>
                   <th style={{ textAlign: "center" }}>Aksi</th>
                 </tr>
               </thead>
@@ -339,6 +358,21 @@ function DeviceManager() {
                           <option value="left">Sisi atas TV ke kiri</option>
                           <option value="right">Sisi atas TV ke kanan</option>
                         </select>
+                      </td>
+                      <td style={{ textAlign: "center" }}>
+                        <label className="sound-toggle">
+                          <input
+                            type="checkbox"
+                            checked={!!device.soundEnabled}
+                            onChange={(e) =>
+                              handleSound(device.id, e.target.checked)
+                            }
+                            aria-label={`Suara ${device.name}`}
+                          />
+                          <span>
+                            {device.soundEnabled ? "Bersuara" : "Senyap"}
+                          </span>
+                        </label>
                       </td>
                       <td style={{ textAlign: "center" }}>
                         <button

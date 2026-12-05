@@ -24,8 +24,20 @@ const Device = require("./models/Device");
 // Sequelize akan membuat tabel perantara (junction table) bernama 'PlaylistMedia'
 const PlaylistMedia = sequelize.define("PlaylistMedia", {
   duration: {
-    type: DataTypes.INTEGER, // <-- UBAH MENJADI INI
+    type: DataTypes.INTEGER,
     defaultValue: 5,
+  },
+  // Jingle: id Media bertipe audio yang diputar bersama item gambar ini
+  audioId: {
+    type: DataTypes.INTEGER,
+    allowNull: true,
+    defaultValue: null,
+  },
+  // Urutan tayang di playlist (createdAt hanya akurat per detik, bisa seri)
+  position: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 0,
   },
 });
 Playlist.belongsToMany(Media, { through: PlaylistMedia });
@@ -139,7 +151,21 @@ const storage = multer.diskStorage({
   },
   // --- AKHIR PERUBAHAN ---
 });
-const upload = multer({ storage: storage });
+// Jenis file yang boleh diunggah -> tipe media
+const mediaTypeOf = (mimetype) => {
+  if (mimetype.startsWith("image/")) return "image";
+  if (mimetype.startsWith("video/")) return "video";
+  if (mimetype === "audio/mpeg" || mimetype === "audio/mp3") return "audio";
+  return null;
+};
+
+const upload = multer({
+  storage: storage,
+  fileFilter: (req, file, cb) => {
+    if (mediaTypeOf(file.mimetype)) return cb(null, true);
+    cb(new Error("Jenis file tidak didukung. Pakai gambar, video, atau mp3."));
+  },
+});
 
 // === API ENDPOINTS ===
 
@@ -159,17 +185,30 @@ app.post("/api/login", async (req, res) => {
 });
 
 // Media
-app.post("/api/upload", upload.single("mediafile"), async (req, res) => {
-  if (!req.file) return res.status(400).send("Tidak ada file yang di-upload.");
+app.post(
+  "/api/upload",
+  (req, res, next) => {
+    upload.single("mediafile")(req, res, (err) => {
+      if (err) return res.status(400).json({ message: err.message });
+      next();
+    });
+  },
+  async (req, res) => {
+    if (!req.file)
+      return res
+        .status(400)
+        .json({ message: "Tidak ada file yang di-upload." });
 
-  const fileType = req.file.mimetype.startsWith("image") ? "image" : "video";
-  const newMedia = await Media.create({
-    filename: req.file.filename,
-    url: `${process.env.BASE_URL}/public/uploads/${req.file.filename}`,
-    type: fileType,
-  });
-  res.status(201).json({ message: "File berhasil di-upload!", file: newMedia });
-});
+    const newMedia = await Media.create({
+      filename: req.file.filename,
+      url: `${process.env.BASE_URL}/public/uploads/${req.file.filename}`,
+      type: mediaTypeOf(req.file.mimetype),
+    });
+    res
+      .status(201)
+      .json({ message: "File berhasil di-upload!", file: newMedia });
+  },
+);
 
 app.get("/api/media", async (req, res) => {
   try {
@@ -192,6 +231,7 @@ app.get("/api/playlists", async (req, res) => {
     include: [{ model: Media }],
     order: [
       ["createdAt", "DESC"], // Urutkan playlist dari yang terbaru
+      [Media, PlaylistMedia, "position", "ASC"],
       [Media, PlaylistMedia, "createdAt", "ASC"],
     ],
   });
@@ -214,31 +254,60 @@ app.post("/api/playlists/:playlistId/media", async (req, res) => {
 app.put("/api/playlists/:id", async (req, res) => {
   try {
     const { items } = req.body;
+    if (!Array.isArray(items))
+      return res.status(400).json({ message: "items harus berupa daftar." });
+
     const playlist = await Playlist.findByPk(req.params.id);
     if (!playlist) return res.status(404).send("Playlist tidak ditemukan.");
 
-    await playlist.setMedia([]);
+    // Satu query untuk semua media (item dan jingle-nya)
+    const ids = [
+      ...new Set(items.flatMap((i) => [i.mediaId, i.audioId]).filter(Boolean)),
+    ];
+    const found = ids.length ? await Media.findAll({ where: { id: ids } }) : [];
+    const byId = new Map(found.map((m) => [m.id, m]));
+
+    const rows = [];
+    const seen = new Set();
     for (const item of items) {
-      const media = await Media.findByPk(item.mediaId);
-      if (media) {
-        await playlist.addMedia(media, {
-          through: { duration: item.duration },
-        });
-      }
+      const media = byId.get(item.mediaId);
+      // audio bukan item playlist; satu media hanya boleh sekali per playlist
+      if (!media || media.type === "audio" || seen.has(media.id)) continue;
+      seen.add(media.id);
+
+      // Jingle hanya untuk item gambar
+      const audio = media.type === "image" ? byId.get(item.audioId) : null;
+      const sec = parseInt(item.duration, 10);
+
+      rows.push({
+        media,
+        through: {
+          duration: sec >= 1 ? Math.min(sec, 600) : 10,
+          audioId: audio && audio.type === "audio" ? audio.id : null,
+          position: rows.length,
+        },
+      });
     }
 
-    // --- TAMBAHAN LOGIKA SOCKET.IO ---
-    // Cari semua device yang menggunakan playlist ini
+    // Semua-atau-tidak-sama-sekali: gagal di tengah tidak merusak playlist
+    await sequelize.transaction(async (t) => {
+      await playlist.setMedia([], { transaction: t });
+      for (const row of rows) {
+        await playlist.addMedia(row.media, {
+          through: row.through,
+          transaction: t,
+        });
+      }
+    });
+
+    // Kirim perintah 'playlist:updated' ke setiap device yang memakai playlist ini
     const devicesToUpdate = await Device.findAll({
       where: { PlaylistId: req.params.id },
     });
-
-    // Kirim perintah 'playlist:updated' ke setiap device tersebut
     devicesToUpdate.forEach((device) => {
       console.log(`Mengirim sinyal update ke room: ${device.deviceId}`);
       io.to(device.deviceId).emit("playlist:updated");
     });
-    // -------------------------------
 
     res.json({ message: "Playlist berhasil diperbarui." });
   } catch (error) {
@@ -260,6 +329,14 @@ app.delete("/api/media/:id", async (req, res) => {
     const filePath = path.join(__dirname, "public", "uploads", media.filename);
     if (fs.existsSync(filePath)) {
       fs.unlinkSync(filePath);
+    }
+
+    // Jingle yang dihapus: lepas dari item playlist yang memakainya
+    if (media.type === "audio") {
+      await PlaylistMedia.update(
+        { audioId: null },
+        { where: { audioId: media.id } },
+      );
     }
 
     // Hapus record dari database
@@ -374,6 +451,33 @@ app.put("/api/devices/:id/orientation", async (req, res) => {
   }
 });
 
+// Saklar suara per TV (jingle + suara video). Default mati.
+app.put("/api/devices/:id/sound", async (req, res) => {
+  try {
+    const { soundEnabled } = req.body;
+    if (typeof soundEnabled !== "boolean") {
+      return res
+        .status(400)
+        .json({ message: "soundEnabled harus true atau false." });
+    }
+    const device = await Device.findByPk(req.params.id);
+    if (!device) return res.status(404).send("Perangkat tidak ditemukan");
+
+    device.soundEnabled = soundEnabled;
+    await device.save();
+
+    // Player memuat ulang lewat handler 'playlist:updated' yang sudah ada
+    io.to(device.deviceId).emit("playlist:updated");
+
+    res.json(device);
+  } catch (error) {
+    res.status(500).json({
+      message: "Gagal menyimpan pengaturan suara",
+      error: error.message,
+    });
+  }
+});
+
 // API KUNCI UNTUK PLAYER DI TV
 app.get("/api/player/:deviceId", async (req, res) => {
   try {
@@ -385,12 +489,15 @@ app.get("/api/player/:deviceId", async (req, res) => {
           {
             model: Media,
             through: {
-              attributes: ["duration"],
+              attributes: ["duration", "audioId", "position"],
             },
           },
         ],
       },
-      order: [[Playlist, Media, PlaylistMedia, "createdAt", "ASC"]],
+      order: [
+        [Playlist, Media, PlaylistMedia, "position", "ASC"],
+        [Playlist, Media, PlaylistMedia, "createdAt", "ASC"],
+      ],
     });
 
     if (!device || !device.Playlist) {
@@ -398,8 +505,30 @@ app.get("/api/player/:deviceId", async (req, res) => {
         .status(404)
         .json({ message: "Tidak ada playlist yang ditugaskan." });
     }
-    // Mengembalikan data playlist lengkap + arah pasang TV (untuk bingkai player)
-    res.json({ ...device.Playlist.toJSON(), orientation: device.orientation });
+    const playlist = device.Playlist.toJSON();
+
+    // Jingle hanya dikirim ke TV yang suaranya aktif (hemat bandwidth TV lain)
+    if (device.soundEnabled) {
+      const audioIds = [
+        ...new Set(
+          playlist.Media.map((m) => m.PlaylistMedia?.audioId).filter(Boolean),
+        ),
+      ];
+      const audios = audioIds.length
+        ? await Media.findAll({ where: { id: audioIds, type: "audio" } })
+        : [];
+      const urlById = new Map(audios.map((a) => [a.id, a.url]));
+      playlist.Media.forEach((m) => {
+        m.audioUrl = urlById.get(m.PlaylistMedia?.audioId) ?? null;
+      });
+    }
+
+    // Mengembalikan playlist + arah pasang TV (bingkai) + status suara
+    res.json({
+      ...playlist,
+      orientation: device.orientation,
+      soundEnabled: device.soundEnabled,
+    });
   } catch (error) {
     res.status(500).json({ message: "Gagal mengambil data untuk player." });
   }

@@ -25,6 +25,14 @@ const Device = sequelize.define("Device", {
     allowNull: true,
     defaultValue: null,
   },
+
+  // Suara aktif per TV (jingle + suara video). Default mati: TV berdekatan yang
+  // sama-sama bersuara akan tumpang tindih karena pemutarannya tidak sinkron.
+  soundEnabled: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+  },
 });
 
 module.exports = Device;

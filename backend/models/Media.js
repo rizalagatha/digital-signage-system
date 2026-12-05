@@ -11,7 +11,7 @@ const Media = sequelize.define("Media", {
     allowNull: false,
   },
   type: {
-    type: DataTypes.ENUM("image", "video"),
+    type: DataTypes.ENUM("image", "video", "audio"),
     allowNull: false,
   },
 });

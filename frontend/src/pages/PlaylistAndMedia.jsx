@@ -27,8 +27,8 @@ const MySwal = withReactContent(Swal);
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
 const DEFAULT_IMAGE_SEC = 10; // durasi awal gambar yang baru ditambahkan
-const GALLERY_PAGE_SIZE = 12; // jumlah kartu galeri per halaman
 const MAX_IMAGE_SEC = 600;
+const GALLERY_PAGE_SIZE = 12; // jumlah kartu galeri per halaman
 
 const fixDuration = (value) => {
   const n = parseInt(value, 10);
@@ -40,6 +40,7 @@ const toItems = (playlist) =>
   (playlist?.Media || []).map((media) => ({
     ...media,
     duration: media.PlaylistMedia?.duration || DEFAULT_IMAGE_SEC,
+    audioId: media.PlaylistMedia?.audioId ?? null,
   }));
 
 const sameItems = (a, b) =>
@@ -47,8 +48,33 @@ const sameItems = (a, b) =>
   a.every(
     (item, i) =>
       item.id === b[i].id &&
-      fixDuration(item.duration) === fixDuration(b[i].duration),
+      fixDuration(item.duration) === fixDuration(b[i].duration) &&
+      (item.audioId ?? null) === (b[i].audioId ?? null),
   );
+
+// Panjang audio dalam detik (dibulatkan ke atas); null bila tidak terbaca
+const audioSeconds = (url) =>
+  new Promise((resolve) => {
+    const audio = new Audio();
+    const finish = (value) => {
+      clearTimeout(timer);
+      audio.removeAttribute("src");
+      audio.load();
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), 8000);
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () =>
+      finish(
+        Number.isFinite(audio.duration)
+          ? Math.min(Math.max(Math.ceil(audio.duration), 1), MAX_IMAGE_SEC)
+          : null,
+      );
+    audio.onerror = () => finish(null);
+    audio.src = url;
+  });
+
+const TYPE_LABEL = { image: "Gambar", video: "Video", audio: "Audio" };
 
 const formatSeconds = (total) => {
   const m = Math.floor(total / 60);
@@ -96,11 +122,17 @@ const MediaThumb = React.memo(({ item }) => {
 
   return (
     <div ref={ref} className="thumb">
-      {item.type === "image" ? (
+      {item.type === "image" && (
         <img src={item.url} loading="lazy" alt={item.filename} />
-      ) : visible ? (
+      )}
+      {item.type === "video" && visible && (
         <video src={`${item.url}#t=0.5`} preload="metadata" muted playsInline />
-      ) : null}
+      )}
+      {item.type === "audio" && (
+        <span className="thumb-audio" aria-hidden="true">
+          ♪
+        </span>
+      )}
       {item.type === "video" && <span className="thumb-play">▶</span>}
     </div>
   );
@@ -108,7 +140,7 @@ const MediaThumb = React.memo(({ item }) => {
 
 // ---------- Baris playlist ----------
 const SortableRow = React.memo(
-  ({ item, index, onRemove, onPreview, onDuration }) => {
+  ({ item, index, audios, onRemove, onPreview, onDuration, onJingle }) => {
     const {
       attributes,
       listeners,
@@ -153,8 +185,36 @@ const SortableRow = React.memo(
           <span className="pl-meta">
             {item.type === "image" ? "Gambar" : "Video, tayang sampai selesai"}
           </span>
+          {item.type === "image" && audios.length > 0 && (
+            <select
+              className="playlist-select pl-jingle"
+              value={item.audioId ?? ""}
+              onChange={(e) =>
+                onJingle(
+                  item.id,
+                  e.target.value ? Number(e.target.value) : null,
+                )
+              }
+              aria-label={`Jingle untuk ${item.filename}`}
+            >
+              <option value="">Tanpa jingle</option>
+              {audios.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.filename}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
-        {item.type === "image" && (
+        {item.type === "image" && item.audioId && (
+          <span
+            className="pl-duration pl-duration--auto"
+            title="Gambar tayang sepanjang jingle"
+          >
+            ♪ {fixDuration(item.duration)} dtk
+          </span>
+        )}
+        {item.type === "image" && !item.audioId && (
           <label className="pl-duration">
             <input
               type="number"
@@ -193,15 +253,15 @@ const GalleryCard = React.memo(
         aria-label={`Pratinjau ${item.filename}`}
       >
         <MediaThumb item={item} />
-        <span className="g-type">
-          {item.type === "image" ? "Gambar" : "Video"}
-        </span>
+        <span className="g-type">{TYPE_LABEL[item.type]}</span>
       </button>
       <p className="g-name" title={item.filename}>
         {item.filename}
       </p>
       <div className="g-actions">
-        {inPlaylist ? (
+        {item.type === "audio" ? (
+          <span className="g-added">Jingle, pilih di baris gambar</span>
+        ) : inPlaylist ? (
           <span className="g-added">✓ Sudah di playlist</span>
         ) : (
           <button
@@ -285,7 +345,7 @@ function PlaylistAndMedia() {
     edit((list) =>
       list.some((i) => i.id === media.id)
         ? list
-        : [...list, { ...media, duration: DEFAULT_IMAGE_SEC }],
+        : [...list, { ...media, duration: DEFAULT_IMAGE_SEC, audioId: null }],
     );
   };
 
@@ -295,6 +355,24 @@ function PlaylistAndMedia() {
     edit((list) =>
       list.map((i) => (i.id === id ? { ...i, duration: value } : i)),
     );
+
+  // Pilih jingle: durasi gambar otomatis mengikuti panjang audio
+  const changeJingle = async (id, audioId) => {
+    edit((list) => list.map((i) => (i.id === id ? { ...i, audioId } : i)));
+    if (!audioId) return;
+    const audio = gallery.find((a) => a.id === audioId);
+    const sec = audio ? await audioSeconds(audio.url) : null;
+    if (!sec) {
+      toast.warn("Panjang jingle tidak terbaca. Durasi gambar tidak diubah.");
+      return;
+    }
+    // jingle bisa saja sudah diganti lagi selama menunggu
+    edit((list) =>
+      list.map((i) =>
+        i.id === id && i.audioId === audioId ? { ...i, duration: sec } : i,
+      ),
+    );
+  };
 
   const handleDragEnd = ({ active, over }) => {
     if (!over || active.id === over.id) return;
@@ -331,6 +409,7 @@ function PlaylistAndMedia() {
           items: items.map((i) => ({
             mediaId: i.id,
             duration: fixDuration(i.duration),
+            audioId: i.type === "image" ? (i.audioId ?? null) : null,
           })),
         }),
       });
@@ -400,7 +479,11 @@ function PlaylistAndMedia() {
   // ----- Media -----
   const deleteMedia = async (media) => {
     const usedIn = playlists.filter((pl) =>
-      pl.Media?.some((m) => m.id === media.id),
+      pl.Media?.some((m) =>
+        media.type === "audio"
+          ? m.PlaylistMedia?.audioId === media.id
+          : m.id === media.id,
+      ),
     );
     const note = usedIn.length
       ? ` Media ini dipakai di: ${usedIn.map((p) => p.name).join(", ")}.`
@@ -418,7 +501,13 @@ function PlaylistAndMedia() {
         method: "DELETE",
       });
       if (!res.ok) throw new Error();
-      setDraft((prev) => prev && prev.filter((i) => i.id !== media.id));
+      setDraft(
+        (prev) =>
+          prev &&
+          prev
+            .filter((i) => i.id !== media.id)
+            .map((i) => (i.audioId === media.id ? { ...i, audioId: null } : i)),
+      );
       await fetchData();
       toast.success("Media dihapus.");
     } catch {
@@ -491,6 +580,14 @@ function PlaylistAndMedia() {
         currentPage * GALLERY_PAGE_SIZE,
       ),
     [filteredGallery, currentPage],
+  );
+
+  const audios = useMemo(
+    () =>
+      gallery
+        .filter((m) => m.type === "audio")
+        .sort((a, b) => a.filename.localeCompare(b.filename)),
+    [gallery],
   );
 
   const inPlaylistIds = useMemo(() => new Set(items.map((i) => i.id)), [items]);
@@ -609,9 +706,11 @@ function PlaylistAndMedia() {
                         key={item.id}
                         item={item}
                         index={index}
+                        audios={audios}
                         onRemove={removeItem}
                         onPreview={setPreviewing}
                         onDuration={changeDuration}
+                        onJingle={changeJingle}
                       />
                     ))
                   ) : (
@@ -677,16 +776,18 @@ function PlaylistAndMedia() {
             <input
               type="file"
               multiple
-              accept="image/*,video/*"
+              accept="image/*,video/*,audio/mpeg,.mp3"
               className="sr-only"
               disabled={isUploading}
               onChange={(e) => {
-                setMediaSearch(e.target.value);
-                setGalleryPage(1);
+                uploadFiles(e.target.files);
+                e.target.value = "";
               }}
             />
             <strong>Tarik file ke sini, atau klik untuk memilih</strong>
-            <span>Bisa banyak file sekaligus: gambar dan video</span>
+            <span>
+              Bisa banyak file sekaligus: gambar, video, dan mp3 (jingle)
+            </span>
           </label>
 
           {uploads.length > 0 && (
@@ -727,7 +828,10 @@ function PlaylistAndMedia() {
               className="search-input"
               placeholder="Cari nama media"
               value={mediaSearch}
-              onChange={(e) => setMediaSearch(e.target.value)}
+              onChange={(e) => {
+                setMediaSearch(e.target.value);
+                setGalleryPage(1);
+              }}
               aria-label="Cari media"
             />
             <div className="seg" role="group" aria-label="Filter jenis media">
@@ -735,6 +839,7 @@ function PlaylistAndMedia() {
                 ["all", "Semua"],
                 ["image", "Gambar"],
                 ["video", "Video"],
+                ["audio", "Audio"],
               ].map(([value, label]) => (
                 <button
                   key={value}
@@ -814,6 +919,14 @@ function PlaylistAndMedia() {
             </button>
             {previewing.type === "image" ? (
               <img src={previewing.url} alt={previewing.filename} />
+            ) : previewing.type === "audio" ? (
+              <audio
+                key={previewing.id}
+                src={previewing.url}
+                controls
+                autoPlay
+                className="preview-audio"
+              />
             ) : (
               <video
                 key={previewing.id}

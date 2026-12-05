@@ -17,6 +17,8 @@ const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
 const FADE_MS = 500; // harus sama dengan transition di PlayerPage.css
 const IMAGE_DEFAULT_SEC = 10;
+const JINGLE_LOAD_SEC = 30; // jingle tidak kunjung bisa dibaca panjangnya -> lanjut
+const JINGLE_TAIL_SEC = 3; // jaga-jaga event 'ended' tidak terkirim
 const IMAGE_LOAD_TIMEOUT_MS = 15000; // gambar tidak kunjung termuat -> lewati
 const VIDEO_START_TIMEOUT_MS = 15000; // video tidak kunjung jalan -> lewati
 const VIDEO_STALL_TIMEOUT_MS = 8000; // video macet di tengah putar -> lewati
@@ -223,13 +225,17 @@ function MediaLayer({
       src={src}
       active={active}
       visible={visible}
+      muted={muted}
       cb={cb}
     />
   );
 }
 
-function ImageLayer({ item, src, active, visible, cb }) {
+function ImageLayer({ item, src, active, visible, muted, cb }) {
   const [loaded, setLoaded] = useState(false);
+  const audioRef = useRef(null);
+  // Jingle hanya ada bila TV ini bersuara (server tidak mengirim audioUrl lainnya)
+  const jingleUrl = !muted && item.audioUrl ? item.audioUrl : null;
 
   // Gagal memuat dalam batas waktu -> lewati
   useEffect(() => {
@@ -241,13 +247,49 @@ function ImageLayer({ item, src, active, visible, cb }) {
     return () => clearTimeout(t);
   }, [active, loaded, cb]);
 
-  // Durasi tayang dihitung sejak gambar benar-benar tampil
+  // Durasi tayang dihitung sejak gambar benar-benar tampil.
+  // Tanpa jingle: durasi dari playlist. Dengan jingle: selesai saat audio selesai.
   useEffect(() => {
     if (!active || !loaded) return undefined;
-    const sec = item.PlaylistMedia?.duration || IMAGE_DEFAULT_SEC;
-    const t = setTimeout(() => cb.current.onDone(), sec * 1000);
-    return () => clearTimeout(t);
-  }, [active, loaded, item, cb]);
+    const fallbackMs =
+      (item.PlaylistMedia?.duration || IMAGE_DEFAULT_SEC) * 1000;
+    const audio = jingleUrl ? audioRef.current : null;
+
+    if (!audio) {
+      const t = setTimeout(() => cb.current.onDone(), fallbackMs);
+      return () => clearTimeout(t);
+    }
+
+    const done = () => cb.current.onDone();
+    let timer = setTimeout(done, JINGLE_LOAD_SEC * 1000); // audio macet
+    let failed = false;
+    // Audio gagal diputar (diblokir autoplay / rusak) -> pakai durasi playlist
+    const useFallback = () => {
+      failed = true;
+      clearTimeout(timer);
+      timer = setTimeout(done, fallbackMs);
+    };
+    const onMeta = () => {
+      if (failed || !Number.isFinite(audio.duration)) return;
+      clearTimeout(timer);
+      timer = setTimeout(done, (audio.duration + JINGLE_TAIL_SEC) * 1000);
+    };
+
+    audio.addEventListener("ended", done);
+    audio.addEventListener("error", useFallback);
+    audio.addEventListener("loadedmetadata", onMeta);
+    if (audio.readyState >= 1) onMeta();
+    const playing = audio.play();
+    if (playing && playing.catch) playing.catch(useFallback);
+
+    return () => {
+      clearTimeout(timer);
+      audio.removeEventListener("ended", done);
+      audio.removeEventListener("error", useFallback);
+      audio.removeEventListener("loadedmetadata", onMeta);
+      audio.pause();
+    };
+  }, [active, loaded, item, jingleUrl, cb]);
 
   return (
     <div className={`player-layer ${visible ? "is-visible" : ""}`}>
@@ -262,6 +304,7 @@ function ImageLayer({ item, src, active, visible, cb }) {
         }}
         onError={() => cb.current.onFail("gambar gagal dimuat")}
       />
+      {jingleUrl && <audio ref={audioRef} src={jingleUrl} preload="auto" />}
     </div>
   );
 }
@@ -389,6 +432,7 @@ function PlayerPage() {
   const { deviceId } = useParams();
   const [error, setError] = useState("");
   const [isMuted, setIsMuted] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState(false); // saklar suara TV ini
   const [orientation, setOrientation] = useState(null); // null = tanpa bingkai
   const [tickerTexts, setTickerTexts] = useState([]);
   const [playback, dispatch] = useReducer(playbackReducer, initialPlayback);
@@ -414,6 +458,7 @@ function PlayerPage() {
 
         dispatch({ type: "playlist", data: newPlaylistData, isUpdate });
         setOrientation(newPlaylistData.orientation ?? null);
+        setSoundEnabled(!!newPlaylistData.soundEnabled);
         setError("");
       } catch (err) {
         console.error("Gagal memuat playlist:", err);
@@ -565,6 +610,12 @@ function PlayerPage() {
     },
     [deviceId],
   );
+
+  // Saklar suara dari admin: nyala -> jingle dan suara video aktif
+  // (hanya jalan saat nilainya berubah, jadi tombol unmute manual tetap berlaku)
+  useEffect(() => {
+    setIsMuted(!soundEnabled);
+  }, [soundEnabled]);
 
   const handleUnmute = () => setIsMuted(false);
 

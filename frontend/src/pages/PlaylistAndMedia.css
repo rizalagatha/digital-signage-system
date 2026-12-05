@@ -525,3 +525,34 @@
     max-height: none;
   }
 }
+
+/* ---------- Jingle (audio) ---------- */
+.thumb-audio {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #3a1b17, #1a0d0b);
+  color: #ffcdd2;
+  font-size: 22px;
+}
+
+select.pl-jingle {
+  width: 100%;
+  max-width: 240px;
+  margin-top: 4px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.pl-duration--auto {
+  white-space: nowrap;
+  color: var(--primary-color);
+  font-weight: 600;
+}
+
+.preview-audio {
+  width: min(420px, 86vw);
+  align-self: center;
+}
