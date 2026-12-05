@@ -45,7 +45,7 @@ const io = new Server(server, {
     origin: "*", // Izinkan koneksi dari mana saja
   },
 });
-const port = 3001;
+const port = process.env.PORT || 3001;
 
 app.use(cors({}));
 app.use(express.json());
@@ -458,11 +458,9 @@ app.post("/api/ticker", async (req, res) => {
   try {
     const text = String(req.body.text ?? "").trim();
     if (!text || text.length > TICKER_MAX) {
-      return res
-        .status(400)
-        .json({
-          message: `Teks wajib diisi, maksimal ${TICKER_MAX} karakter.`,
-        });
+      return res.status(400).json({
+        message: `Teks wajib diisi, maksimal ${TICKER_MAX} karakter.`,
+      });
     }
     const item = await Ticker.create({ text });
     io.emit("ticker:updated"); // semua player memuat ulang teks
@@ -476,11 +474,9 @@ app.put("/api/ticker/:id", async (req, res) => {
   try {
     const text = String(req.body.text ?? "").trim();
     if (!text || text.length > TICKER_MAX) {
-      return res
-        .status(400)
-        .json({
-          message: `Teks wajib diisi, maksimal ${TICKER_MAX} karakter.`,
-        });
+      return res.status(400).json({
+        message: `Teks wajib diisi, maksimal ${TICKER_MAX} karakter.`,
+      });
     }
     const item = await Ticker.findByPk(req.params.id);
     if (!item) return res.status(404).json({ message: "Teks tidak ditemukan" });
