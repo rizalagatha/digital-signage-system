@@ -75,6 +75,7 @@ function DashboardLayout() {
 
   const handleLogout = () => {
     localStorage.removeItem("isLoggedIn");
+    localStorage.removeItem("adminAuth");
     navigate("/login");
   };
 

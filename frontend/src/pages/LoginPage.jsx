@@ -59,6 +59,12 @@ function LoginPage() {
       });
       const data = await response.json();
       if (response.ok) {
+        // Kredensial yang sama dipakai nginx (Basic Auth) untuk request tulis
+        const bytes = new TextEncoder().encode(`${username}:${password}`);
+        localStorage.setItem(
+          "adminAuth",
+          `Basic ${btoa(String.fromCharCode(...bytes))}`,
+        );
         localStorage.setItem("isLoggedIn", "true");
         navigate("/");
       } else {
