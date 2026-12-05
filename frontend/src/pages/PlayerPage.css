@@ -26,6 +26,19 @@
   right: 0;
 }
 
+/* Bingkai TV: border merah di sekeliling area materi, panel gelap di dalamnya.
+   Sisi kosong (video landscape yang diportraitkan) terisi panel; kalau nanti video
+   full portrait, materi mengisi penuh bagian dalam dan bingkai tinggal garis tepi. */
+.player-stage--right,
+.player-stage--left {
+  --frame: 1.1vh;
+  box-sizing: border-box;
+  border: var(--frame) solid #b71c1c;
+  border-radius: 1.4vh;
+  overflow: hidden;
+  background: radial-gradient(120% 90% at 50% 50%, #2a1512 0%, #1a0d0b 70%);
+}
+
 .player-stage--right {
   right: calc(var(--bar) + var(--edge-safe));
 }
