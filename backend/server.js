@@ -57,7 +57,7 @@ io.on("connection", (socket) => {
 
     // Tampilkan log yang lebih informatif
     console.log(
-      `[CONNECT] Player '${deviceId}' terhubung (Socket ID: ${socket.id})`
+      `[CONNECT] Player '${deviceId}' terhubung (Socket ID: ${socket.id})`,
     );
 
     socket.join(deviceId);
@@ -83,7 +83,7 @@ io.on("connection", (socket) => {
     } else {
       // Fallback jika player terputus sebelum sempat mengirim ID
       console.log(
-        `[DISCONNECT] Player tanpa ID terputus (Socket ID: ${socket.id})`
+        `[DISCONNECT] Player tanpa ID terputus (Socket ID: ${socket.id})`,
       );
     }
   });
@@ -331,7 +331,7 @@ app.put("/api/devices/:id/assign", async (req, res) => {
     // --- TAMBAHAN LOGIKA SOCKET.IO ---
     // Kirim perintah 'playlist:updated' ke device yang baru saja diubah.
     console.log(
-      `Menugaskan playlist, mengirim sinyal update ke room: ${device.deviceId}`
+      `Menugaskan playlist, mengirim sinyal update ke room: ${device.deviceId}`,
     );
     io.to(device.deviceId).emit("playlist:updated");
     // -------------------------------
@@ -341,6 +341,32 @@ app.put("/api/devices/:id/assign", async (req, res) => {
     res
       .status(500)
       .json({ message: "Gagal menugaskan playlist", error: error.message });
+  }
+});
+
+// Mengatur arah pasang TV (sisi atas TV menghadap kiri/kanan) -> sisi bar di player
+app.put("/api/devices/:id/orientation", async (req, res) => {
+  try {
+    const { orientation } = req.body;
+    if (orientation !== null && !["left", "right"].includes(orientation)) {
+      return res
+        .status(400)
+        .json({ message: "orientation harus 'left', 'right', atau null." });
+    }
+    const device = await Device.findByPk(req.params.id);
+    if (!device) return res.status(404).send("Perangkat tidak ditemukan");
+
+    device.orientation = orientation;
+    await device.save();
+
+    // Player memuat ulang lewat handler 'playlist:updated' yang sudah ada
+    io.to(device.deviceId).emit("playlist:updated");
+
+    res.json(device);
+  } catch (error) {
+    res
+      .status(500)
+      .json({ message: "Gagal menyimpan arah TV", error: error.message });
   }
 });
 
@@ -368,8 +394,8 @@ app.get("/api/player/:deviceId", async (req, res) => {
         .status(404)
         .json({ message: "Tidak ada playlist yang ditugaskan." });
     }
-    // Mengembalikan data playlist lengkap
-    res.json(device.Playlist);
+    // Mengembalikan data playlist lengkap + arah pasang TV (untuk bingkai player)
+    res.json({ ...device.Playlist.toJSON(), orientation: device.orientation });
   } catch (error) {
     res.status(500).json({ message: "Gagal mengambil data untuk player." });
   }
