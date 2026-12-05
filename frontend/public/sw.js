@@ -1,12 +1,16 @@
 // Service Worker lama dimatikan: tidak bisa cache respons Range (206) dan
-// membuat video selalu di-stream. File ini hanya membersihkan dirinya sendiri.
+// membuat video tersendat. File ini hanya membersihkan dirinya sendiri.
 self.addEventListener("install", () => self.skipWaiting());
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
-      .then(() => self.registration.unregister()),
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+      await self.clients.claim();
+      const windows = await self.clients.matchAll({ type: "window" });
+      windows.forEach((c) => c.navigate(c.url)); // muat ulang sekali, tanpa SW
+      await self.registration.unregister();
+    })(),
   );
 });
