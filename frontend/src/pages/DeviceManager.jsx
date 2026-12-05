@@ -158,7 +158,7 @@ function DeviceManager() {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ playlistId: playlistId || null }),
-        }
+        },
       );
 
       if (!res.ok) throw new Error("Gagal menugaskan playlist");
@@ -169,6 +169,27 @@ function DeviceManager() {
     } catch (error) {
       console.error("Gagal menugaskan playlist", error);
       toast.error("Gagal menugaskan playlist.");
+    }
+  };
+
+  const handleOrientation = async (deviceId, orientation) => {
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/devices/${deviceId}/orientation`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orientation: orientation || null }),
+        },
+      );
+
+      if (!res.ok) throw new Error("Gagal menyimpan arah TV");
+
+      toast.info("Arah TV diperbarui.");
+      await fetchData();
+    } catch (error) {
+      console.error("Gagal menyimpan arah TV", error);
+      toast.error("Gagal menyimpan arah TV.");
     }
   };
 
@@ -194,7 +215,7 @@ function DeviceManager() {
           MySwal.fire(
             "Dihapus!",
             "Perangkat telah berhasil dihapus.",
-            "success"
+            "success",
           );
           await fetchData(); // Refresh data setelah notifikasi sukses
         } catch (error) {
@@ -202,7 +223,7 @@ function DeviceManager() {
           MySwal.fire(
             "Gagal!",
             "Terjadi kesalahan saat menghapus perangkat.",
-            "error"
+            "error",
           );
         }
       }
@@ -212,7 +233,7 @@ function DeviceManager() {
   const filteredDevices = devices.filter(
     (device) =>
       device.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      device.deviceId.toLowerCase().includes(searchQuery.toLowerCase())
+      device.deviceId.toLowerCase().includes(searchQuery.toLowerCase()),
   );
 
   if (isLoading) {
@@ -258,13 +279,14 @@ function DeviceManager() {
                   <th>ID Unik</th>
                   <th>Terakhir Dilihat</th>
                   <th style={{ width: "220px" }}>Tugaskan Playlist</th>
+                  <th style={{ width: "220px" }}>Arah Pasang TV</th>
                   <th style={{ textAlign: "center" }}>Aksi</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredDevices.map((device) => {
                   const { text, color, timeAgo } = getDeviceStatus(
-                    device.lastSeen
+                    device.lastSeen,
                   );
                   return (
                     <tr key={device.id}>
@@ -303,6 +325,19 @@ function DeviceManager() {
                               {pl.name}
                             </option>
                           ))}
+                        </select>
+                      </td>
+                      <td>
+                        <select
+                          className="playlist-select"
+                          value={device.orientation || ""}
+                          onChange={(e) =>
+                            handleOrientation(device.id, e.target.value)
+                          }
+                        >
+                          <option value="">Belum diatur (tanpa bingkai)</option>
+                          <option value="left">Sisi atas TV ke kiri</option>
+                          <option value="right">Sisi atas TV ke kanan</option>
                         </select>
                       </td>
                       <td style={{ textAlign: "center" }}>

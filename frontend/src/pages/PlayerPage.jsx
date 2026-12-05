@@ -10,6 +10,7 @@ import { useParams } from "react-router-dom";
 import { io } from "socket.io-client";
 import debounce from "lodash/debounce";
 import "./PlayerPage.css";
+import SignageBar from "../components/SignageBar";
 
 // Pastikan variabel ini sudah benar di file .env
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
@@ -37,15 +38,20 @@ async function preloadVideo(item, cache) {
   if (existing && existing.src === item.url) return;
   if (existing && existing.blobUrl) URL.revokeObjectURL(existing.blobUrl);
 
+  const controller = new AbortController();
   const entry = {
     kind: "video",
     src: item.url,
     blobUrl: null,
     status: "loading",
+    controller,
   };
   cache.set(item.id, entry);
   try {
-    const res = await fetch(item.url, { mode: "cors" });
+    const res = await fetch(item.url, {
+      mode: "cors",
+      signal: controller.signal,
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const len = Number(res.headers.get("content-length"));
     if (len > MAX_BLOB_BYTES) throw new Error("terlalu besar");
@@ -72,7 +78,18 @@ function preloadImage(item, cache) {
 function pruneCache(cache, keepIds) {
   for (const [id, entry] of cache) {
     if (keepIds.has(id)) continue;
+    if (entry.controller) entry.controller.abort();
     if (entry.blobUrl) URL.revokeObjectURL(entry.blobUrl);
+    cache.delete(id);
+  }
+}
+
+// Item yang giliran tayang tapi unduhannya belum selesai: batalkan, supaya
+// bandwidth dipakai penuh oleh streaming video yang sedang diputar.
+function abortIfLoading(cache, id) {
+  const entry = cache.get(id);
+  if (entry && entry.status === "loading") {
+    if (entry.controller) entry.controller.abort();
     cache.delete(id);
   }
 }
@@ -100,6 +117,7 @@ const initialPlayback = {
   index: 0,
   seq: 0,
   ready: false,
+  buffered: false, // item sekarang sudah cukup termuat -> aman preload berikutnya
   outgoing: null,
 };
 
@@ -112,6 +130,7 @@ function playbackReducer(state, action) {
         index: (state.index + 1) % action.length,
         seq: state.seq + 1,
         ready: false,
+        buffered: false,
         // Item lama tetap tampil di bawah selama item baru belum siap.
         // Kalau item lama sendiri belum sempat tampil, pertahankan yang sebelumnya.
         outgoing: state.ready
@@ -122,6 +141,10 @@ function playbackReducer(state, action) {
     case "ready":
       return action.seq === state.seq && !state.ready
         ? { ...state, ready: true }
+        : state;
+    case "buffered":
+      return action.seq === state.seq && !state.buffered
+        ? { ...state, buffered: true }
         : state;
     case "clearOutgoing":
       return state.outgoing && state.outgoing.seq === action.seq
@@ -152,6 +175,7 @@ function playbackReducer(state, action) {
             index: 0,
             seq: state.seq + 1,
             ready: false,
+            buffered: false,
             outgoing: null,
           };
     }
@@ -172,12 +196,13 @@ function MediaLayer({
   loop,
   cache,
   onReady,
+  onBuffered,
   onDone,
   onFail,
 }) {
   const [src] = useState(() => sourceFor(item, cache)); // dibekukan saat mount
   const cb = useRef({});
-  cb.current = { onReady, onDone, onFail };
+  cb.current = { onReady, onBuffered, onDone, onFail };
 
   if (item.type === "video") {
     return (
@@ -233,6 +258,7 @@ function ImageLayer({ item, src, active, visible, cb }) {
         onLoad={() => {
           setLoaded(true);
           cb.current.onReady();
+          cb.current.onBuffered();
         }}
         onError={() => cb.current.onFail("gambar gagal dimuat")}
       />
@@ -283,6 +309,21 @@ function VideoLayer({ item, src, active, visible, muted, loop, cb }) {
     };
   }, [src]);
 
+  // Video yang di-streaming langsung: preload berikutnya baru boleh jalan kalau
+  // video ini sudah termuat penuh, atau sudah diputar lebih dari separuh.
+  // Dari Blob (sudah lokal) langsung aman.
+  const checkBuffered = () => {
+    const el = videoRef.current;
+    if (!el || !startedRef.current) return;
+    if (src.startsWith("blob:")) return cb.current.onBuffered();
+    const d = el.duration;
+    if (!d || !Number.isFinite(d)) return;
+    const end = el.buffered.length
+      ? el.buffered.end(el.buffered.length - 1)
+      : 0;
+    if (end >= d - 0.5 || el.currentTime >= d * 0.6) cb.current.onBuffered();
+  };
+
   const tryPlay = () => {
     const el = videoRef.current;
     if (!el || !active) return;
@@ -319,7 +360,10 @@ function VideoLayer({ item, src, active, visible, muted, loop, cb }) {
           startedRef.current = true;
           clearWatchdog();
           cb.current.onReady();
+          checkBuffered();
         }}
+        onProgress={checkBuffered}
+        onTimeUpdate={checkBuffered}
         onWaiting={() => {
           // Sebelum pernah jalan, batas waktunya watchdog awal (lebih longgar)
           if (active && startedRef.current && !videoRef.current?.ended) {
@@ -345,6 +389,7 @@ function PlayerPage() {
   const { deviceId } = useParams();
   const [error, setError] = useState("");
   const [isMuted, setIsMuted] = useState(true);
+  const [orientation, setOrientation] = useState(null); // null = tanpa bingkai
   const [playback, dispatch] = useReducer(playbackReducer, initialPlayback);
 
   const socketRef = useRef(null);
@@ -367,6 +412,7 @@ function PlayerPage() {
         const newPlaylistData = await response.json();
 
         dispatch({ type: "playlist", data: newPlaylistData, isUpdate });
+        setOrientation(newPlaylistData.orientation ?? null);
         setError("");
       } catch (err) {
         console.error("Gagal memuat playlist:", err);
@@ -469,15 +515,17 @@ function PlayerPage() {
   }, [playback.ready, outgoing]);
 
   // Preload item berikutnya setelah item sekarang benar-benar tampil
+  // Preload item berikutnya setelah item sekarang termuat cukup
   useEffect(() => {
     if (!current) return;
     const cache = mediaCacheRef.current;
     const next = items[(playback.index + 1) % items.length];
     pruneCache(cache, new Set([current.id, next.id, outgoingId]));
-    if (!playback.ready || items.length < 2) return;
+    abortIfLoading(cache, current.id);
+    if (!playback.buffered || items.length < 2) return;
     if (next.type === "video") preloadVideo(next, cache);
     else preloadImage(next, cache);
-  }, [items, current, playback.index, playback.ready, outgoingId]);
+  }, [items, current, playback.index, playback.buffered, outgoingId]);
 
   // --- Pelaporan masalah ke server (dibatasi supaya Telegram tidak banjir) --
   const reportProblem = useCallback(
@@ -542,47 +590,61 @@ function PlayerPage() {
         },
       ];
 
+  // Tombol unmute hanya untuk perangkat tanpa bingkai (desktop) atau ?preview=1
+  const showUnmute =
+    current.type === "video" &&
+    isMuted &&
+    (!orientation ||
+      new URLSearchParams(window.location.search).get("preview") === "1");
+
   return (
     <div className="player-container">
-      {current.type === "video" && isMuted && (
+      {showUnmute && (
         <button onClick={handleUnmute} className="unmute-button">
           🔇
         </button>
       )}
 
-      {layers.map((layer) => (
-        <MediaLayer
-          key={layer.seq}
-          item={layer.item}
-          active={layer.active}
-          visible={layer.visible}
-          muted={isMuted}
-          loop={items.length === 1}
-          cache={mediaCacheRef.current}
-          onReady={() => dispatch({ type: "ready", seq: layer.seq })}
-          onDone={() =>
-            dispatch({
-              type: "advance",
-              seq: layer.seq,
-              length: items.length,
-              item: layer.item,
-            })
-          }
-          onFail={(reason) => {
-            reportProblem(layer.item, reason);
-            setTimeout(
-              () =>
-                dispatch({
-                  type: "advance",
-                  seq: layer.seq,
-                  length: items.length,
-                  item: layer.item,
-                }),
-              SKIP_DELAY_MS,
-            );
-          }}
-        />
-      ))}
+      <div
+        className={`player-stage ${orientation ? `player-stage--${orientation}` : ""}`}
+      >
+        {layers.map((layer) => (
+          <MediaLayer
+            key={layer.seq}
+            item={layer.item}
+            active={layer.active}
+            visible={layer.visible}
+            muted={isMuted}
+            loop={items.length === 1}
+            cache={mediaCacheRef.current}
+            onReady={() => dispatch({ type: "ready", seq: layer.seq })}
+            onBuffered={() => dispatch({ type: "buffered", seq: layer.seq })}
+            onDone={() =>
+              dispatch({
+                type: "advance",
+                seq: layer.seq,
+                length: items.length,
+                item: layer.item,
+              })
+            }
+            onFail={(reason) => {
+              reportProblem(layer.item, reason);
+              setTimeout(
+                () =>
+                  dispatch({
+                    type: "advance",
+                    seq: layer.seq,
+                    length: items.length,
+                    item: layer.item,
+                  }),
+                SKIP_DELAY_MS,
+              );
+            }}
+          />
+        ))}
+      </div>
+
+      {orientation && <SignageBar orientation={orientation} />}
     </div>
   );
 }

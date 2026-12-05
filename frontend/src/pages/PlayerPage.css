@@ -11,6 +11,27 @@
   font-family: var(--font-main, "Inter", sans-serif);
   overflow: hidden;
   position: relative; /* Diperlukan untuk posisi absolut tombol unmute */
+  /* Bingkai TV: tebal bar (72px pada 1080) dan jarak dari tepi layar untuk TV
+     yang memotong pinggir (overscan). Dipakai juga oleh SignageBar.css. */
+  --bar: 6.667vh;
+  --edge-safe: 0px;
+}
+
+/* Area materi. Tanpa bingkai memenuhi layar; dengan bingkai, sisi bar disisakan. */
+.player-stage {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
+}
+
+.player-stage--right {
+  right: calc(var(--bar) + var(--edge-safe));
+}
+
+.player-stage--left {
+  left: calc(var(--bar) + var(--edge-safe));
 }
 
 /* Styling untuk teks Error, Loading, dan Playlist Kosong */
