@@ -344,6 +344,8 @@ function DeviceManager() {
                         <button
                           onClick={() => handleDeleteDevice(device.id)}
                           className="delete-btn"
+                          title="Hapus perangkat"
+                          aria-label={`Hapus perangkat ${device.name}`}
                         >
                           <span className="i i-trash" aria-hidden="true" />
                         </button>
