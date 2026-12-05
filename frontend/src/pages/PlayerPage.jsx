@@ -3,6 +3,7 @@ import React, {
   useEffect,
   useCallback,
   useMemo,
+  useReducer,
   useRef,
 } from "react";
 import { useParams } from "react-router-dom";
@@ -10,21 +11,351 @@ import { io } from "socket.io-client";
 import debounce from "lodash/debounce";
 import "./PlayerPage.css";
 
-// Pastikan variabel ini sudah benar di file .env Anda
+// Pastikan variabel ini sudah benar di file .env
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL;
 
+const FADE_MS = 500; // harus sama dengan transition di PlayerPage.css
+const IMAGE_DEFAULT_SEC = 10;
+const IMAGE_LOAD_TIMEOUT_MS = 15000; // gambar tidak kunjung termuat -> lewati
+const VIDEO_START_TIMEOUT_MS = 15000; // video tidak kunjung jalan -> lewati
+const VIDEO_STALL_TIMEOUT_MS = 8000; // video macet di tengah putar -> lewati
+const SKIP_DELAY_MS = 2000; // jeda sebelum lewati item bermasalah (cegah loop cepat)
+const MAX_BLOB_BYTES = 100 * 1024 * 1024; // di atas ini, video di-streaming langsung
+const REPORT_THROTTLE_MS = 10 * 60 * 1000; // satu laporan per URL per 10 menit
+const PLAYLIST_RETRY_MS = 10000;
+
+// ---------------------------------------------------------------------------
+// Preload media berikutnya
+// Video berikutnya diunduh utuh ke Blob selagi item sekarang tampil, lalu
+// diputar dari memori/disk lokal. Tidak ada request Range di tengah putar,
+// tidak butuh Service Worker, dan hanya satu elemen <video> yang aktif
+// (dekoder hardware TV box terbatas). Kalau unduhan gagal (CORS, terlalu
+// besar, jaringan), pemutar otomatis streaming langsung dari URL.
+// ---------------------------------------------------------------------------
+async function preloadVideo(item, cache) {
+  const existing = cache.get(item.id);
+  if (existing && existing.src === item.url) return;
+  if (existing && existing.blobUrl) URL.revokeObjectURL(existing.blobUrl);
+
+  const entry = {
+    kind: "video",
+    src: item.url,
+    blobUrl: null,
+    status: "loading",
+  };
+  cache.set(item.id, entry);
+  try {
+    const res = await fetch(item.url, { mode: "cors" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const len = Number(res.headers.get("content-length"));
+    if (len > MAX_BLOB_BYTES) throw new Error("terlalu besar");
+    let blob = await res.blob();
+    if (blob.size > MAX_BLOB_BYTES) throw new Error("terlalu besar");
+    if (!blob.type) blob = new Blob([blob], { type: "video/mp4" });
+    // Sudah dibuang dari cache selama mengunduh (item tidak dibutuhkan lagi)
+    if (cache.get(item.id) !== entry) return;
+    entry.blobUrl = URL.createObjectURL(blob);
+    entry.status = "ready";
+  } catch {
+    entry.status = "failed"; // pemutar akan streaming langsung
+  }
+}
+
+function preloadImage(item, cache) {
+  const existing = cache.get(item.id);
+  if (existing && existing.src === item.url) return;
+  const img = new Image();
+  img.src = item.url;
+  cache.set(item.id, { kind: "image", src: item.url, img, status: "ready" });
+}
+
+function pruneCache(cache, keepIds) {
+  for (const [id, entry] of cache) {
+    if (keepIds.has(id)) continue;
+    if (entry.blobUrl) URL.revokeObjectURL(entry.blobUrl);
+    cache.delete(id);
+  }
+}
+
+function sourceFor(item, cache) {
+  const entry = cache.get(item.id);
+  if (
+    entry &&
+    entry.status === "ready" &&
+    entry.blobUrl &&
+    entry.src === item.url
+  ) {
+    return entry.blobUrl;
+  }
+  return item.url;
+}
+
+// ---------------------------------------------------------------------------
+// State posisi putar
+// seq naik setiap pindah item; semua event (ended, timer, watchdog) membawa seq
+// miliknya, jadi event ganda atau terlambat dari item lama diabaikan.
+// ---------------------------------------------------------------------------
+const initialPlayback = {
+  playlist: null,
+  index: 0,
+  seq: 0,
+  ready: false,
+  outgoing: null,
+};
+
+function playbackReducer(state, action) {
+  switch (action.type) {
+    case "advance": {
+      if (action.seq !== state.seq || action.length < 2) return state;
+      return {
+        ...state,
+        index: (state.index + 1) % action.length,
+        seq: state.seq + 1,
+        ready: false,
+        // Item lama tetap tampil di bawah selama item baru belum siap.
+        // Kalau item lama sendiri belum sempat tampil, pertahankan yang sebelumnya.
+        outgoing: state.ready
+          ? { item: action.item, seq: state.seq }
+          : state.outgoing,
+      };
+    }
+    case "ready":
+      return action.seq === state.seq && !state.ready
+        ? { ...state, ready: true }
+        : state;
+    case "clearOutgoing":
+      return state.outgoing && state.outgoing.seq === action.seq
+        ? { ...state, outgoing: null }
+        : state;
+    case "playlist": {
+      // Playlist dan posisi putar diubah dalam satu langkah, supaya tidak ada
+      // render sesaat yang menampilkan item yang salah (dan memutar ulang video).
+      const prevItems = state.playlist?.Media ?? [];
+      const nextItems = action.data?.Media ?? [];
+      if (
+        action.isUpdate &&
+        state.playlist &&
+        JSON.stringify(prevItems) === JSON.stringify(nextItems)
+      ) {
+        return state;
+      }
+      if (!prevItems.length || !nextItems.length) {
+        return { ...state, playlist: action.data, index: 0 };
+      }
+      // Item yang sedang tampil masih ada: lanjut tanpa mengganggu.
+      const currentId = prevItems[state.index % prevItems.length]?.id;
+      const pos = nextItems.findIndex((i) => i.id === currentId);
+      return pos >= 0
+        ? { ...state, playlist: action.data, index: pos }
+        : {
+            playlist: action.data,
+            index: 0,
+            seq: state.seq + 1,
+            ready: false,
+            outgoing: null,
+          };
+    }
+    default:
+      return state;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Satu lapisan = satu item. Lapisan lama tetap hidup (tanpa diputar ulang)
+// sampai lapisan baru benar-benar siap, jadi tidak ada layar hitam.
+// ---------------------------------------------------------------------------
+function MediaLayer({
+  item,
+  active,
+  visible,
+  muted,
+  loop,
+  cache,
+  onReady,
+  onDone,
+  onFail,
+}) {
+  const [src] = useState(() => sourceFor(item, cache)); // dibekukan saat mount
+  const cb = useRef({});
+  cb.current = { onReady, onDone, onFail };
+
+  if (item.type === "video") {
+    return (
+      <VideoLayer
+        item={item}
+        src={src}
+        active={active}
+        visible={visible}
+        muted={muted}
+        loop={loop}
+        cb={cb}
+      />
+    );
+  }
+  return (
+    <ImageLayer
+      item={item}
+      src={src}
+      active={active}
+      visible={visible}
+      cb={cb}
+    />
+  );
+}
+
+function ImageLayer({ item, src, active, visible, cb }) {
+  const [loaded, setLoaded] = useState(false);
+
+  // Gagal memuat dalam batas waktu -> lewati
+  useEffect(() => {
+    if (!active || loaded) return undefined;
+    const t = setTimeout(
+      () => cb.current.onFail("gambar tidak termuat"),
+      IMAGE_LOAD_TIMEOUT_MS,
+    );
+    return () => clearTimeout(t);
+  }, [active, loaded, cb]);
+
+  // Durasi tayang dihitung sejak gambar benar-benar tampil
+  useEffect(() => {
+    if (!active || !loaded) return undefined;
+    const sec = item.PlaylistMedia?.duration || IMAGE_DEFAULT_SEC;
+    const t = setTimeout(() => cb.current.onDone(), sec * 1000);
+    return () => clearTimeout(t);
+  }, [active, loaded, item, cb]);
+
+  return (
+    <div className={`player-layer ${visible ? "is-visible" : ""}`}>
+      <img
+        src={src}
+        alt={item.filename}
+        className="player-media"
+        onLoad={() => {
+          setLoaded(true);
+          cb.current.onReady();
+        }}
+        onError={() => cb.current.onFail("gambar gagal dimuat")}
+      />
+    </div>
+  );
+}
+
+function VideoLayer({ item, src, active, visible, muted, loop, cb }) {
+  const videoRef = useRef(null);
+  const watchdogRef = useRef(null);
+  const startedRef = useRef(false); // sudah pernah benar-benar jalan
+
+  const clearWatchdog = useCallback(() => {
+    clearTimeout(watchdogRef.current);
+    watchdogRef.current = null;
+  }, []);
+
+  const armWatchdog = useCallback(
+    (ms, reason) => {
+      clearTimeout(watchdogRef.current);
+      watchdogRef.current = setTimeout(() => cb.current.onFail(reason), ms);
+    },
+    [cb],
+  );
+
+  // Watchdog awal: video harus mulai berjalan
+  useEffect(() => {
+    if (!active) return undefined;
+    armWatchdog(VIDEO_START_TIMEOUT_MS, "video tidak mulai diputar");
+    return clearWatchdog;
+  }, [active, armWatchdog, clearWatchdog]);
+
+  // Mute lewat properti DOM (atribut React `muted` tidak selalu dihormati)
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.muted = muted;
+  }, [muted]);
+
+  // Lepas dekoder saat lapisan dibuang. Pemulihan src di awal effect diperlukan
+  // karena StrictMode (mode dev) menjalankan cleanup tepat setelah mount pertama.
+  useEffect(() => {
+    const el = videoRef.current;
+    if (el && !el.getAttribute("src")) el.src = src;
+    return () => {
+      if (!el) return;
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+    };
+  }, [src]);
+
+  const tryPlay = () => {
+    const el = videoRef.current;
+    if (!el || !active) return;
+    const p = el.play();
+    if (p && p.catch) {
+      p.catch((err) => {
+        if (err.name === "AbortError") return;
+        if (err.name === "NotAllowedError" && !el.muted) {
+          // Suara diblokir kebijakan autoplay: putar tanpa suara
+          el.muted = true;
+          el.play().catch((e) =>
+            cb.current.onFail(`autoplay gagal: ${e.name}`),
+          );
+          return;
+        }
+        cb.current.onFail(`autoplay gagal: ${err.name}`);
+      });
+    }
+  };
+
+  return (
+    <div className={`player-layer ${visible ? "is-visible" : ""}`}>
+      <video
+        ref={videoRef}
+        src={src}
+        className="player-media"
+        muted={muted}
+        loop={loop}
+        autoPlay
+        playsInline
+        preload="auto"
+        onCanPlay={tryPlay}
+        onPlaying={() => {
+          startedRef.current = true;
+          clearWatchdog();
+          cb.current.onReady();
+        }}
+        onWaiting={() => {
+          // Sebelum pernah jalan, batas waktunya watchdog awal (lebih longgar)
+          if (active && startedRef.current && !videoRef.current?.ended) {
+            armWatchdog(VIDEO_STALL_TIMEOUT_MS, "video macet");
+          }
+        }}
+        onEnded={() => {
+          clearWatchdog();
+          cb.current.onDone();
+        }}
+        onError={() =>
+          cb.current.onFail(`video gagal dimuat (${item.filename})`)
+        }
+      />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Halaman player
+// ---------------------------------------------------------------------------
 function PlayerPage() {
   const { deviceId } = useParams();
-  const [playlist, setPlaylist] = useState(null);
-  const [currentIndex, setCurrentIndex] = useState(0);
   const [error, setError] = useState("");
   const [isMuted, setIsMuted] = useState(true);
-  const [isTransitioning, setIsTransitioning] = useState(false);
-  const videoRef = useRef(null);
-  const imageTimerRef = useRef(null);
-  const socketRef = useRef(null);
+  const [playback, dispatch] = useReducer(playbackReducer, initialPlayback);
 
-  // Fungsi untuk mengambil data playlist
+  const socketRef = useRef(null);
+  const retryRef = useRef(null);
+  const mediaCacheRef = useRef(new Map());
+  const reportedRef = useRef(new Map());
+
+  const playlist = playback.playlist;
+  const items = useMemo(() => playlist?.Media ?? [], [playlist]);
+
+  // --- Ambil playlist -------------------------------------------------------
   const fetchPlaylist = useCallback(
     async (isUpdate = false) => {
       try {
@@ -35,45 +366,44 @@ function PlayerPage() {
         }
         const newPlaylistData = await response.json();
 
-        setPlaylist((prevPlaylist) => {
-          if (
-            isUpdate &&
-            JSON.stringify(prevPlaylist?.Media) ===
-              JSON.stringify(newPlaylistData.Media)
-          ) {
-            return prevPlaylist;
-          }
-          setCurrentIndex(0);
-          return newPlaylistData;
-        });
+        dispatch({ type: "playlist", data: newPlaylistData, isUpdate });
         setError("");
       } catch (err) {
         console.error("Gagal memuat playlist:", err);
+        if (isUpdate) return; // gagal saat update: tetap putar playlist yang ada
         setError(err.message);
-        setPlaylist(null);
+        dispatch({ type: "playlist", data: null, isUpdate: false });
+        clearTimeout(retryRef.current);
+        retryRef.current = setTimeout(
+          () => fetchPlaylist(false),
+          PLAYLIST_RETRY_MS,
+        );
       }
     },
-    [deviceId]
+    [deviceId],
   );
 
-  // Fungsi debounce untuk fetch data
   const debouncedFetchPlaylist = useMemo(
     () =>
       debounce(() => fetchPlaylist(true), 2000, {
         leading: false,
         trailing: true,
       }),
-    [fetchPlaylist]
+    [fetchPlaylist],
   );
 
-  // useEffect untuk koneksi, heartbeat, dan update playlist
+  // Koneksi, heartbeat, dan sinyal update playlist
   useEffect(() => {
-    fetchPlaylist(); // Ambil data saat pertama kali dimuat
+    fetchPlaylist();
     const socket = io(API_BASE_URL);
+    let hasConnectedBefore = false;
 
     socket.on("connect", () => {
       console.log("Terhubung via WebSocket, mengirim ID:", deviceId);
       socket.emit("player:join", deviceId);
+      // Sambung ulang setelah putus: mungkin ada update yang terlewat
+      if (hasConnectedBefore) debouncedFetchPlaylist();
+      hasConnectedBefore = true;
     });
 
     socket.on("playlist:updated", () => {
@@ -88,115 +418,85 @@ function PlayerPage() {
     };
     sendHeartbeat();
     const heartbeatInterval = setInterval(sendHeartbeat, 60000);
+    const pingInterval = setInterval(() => {
+      fetch(`${API_BASE_URL}/api/ping`).catch(() => {});
+    }, 30000);
 
     socketRef.current = socket;
 
     return () => {
       debouncedFetchPlaylist.cancel();
+      clearTimeout(retryRef.current);
       clearInterval(heartbeatInterval);
+      clearInterval(pingInterval);
       socket.disconnect();
     };
   }, [deviceId, fetchPlaylist, debouncedFetchPlaylist]);
 
-  // useEffect untuk registrasi Service Worker (jika Anda masih menggunakannya)
+  // Service Worker lama (cache media) sudah tidak dipakai: bersihkan
   useEffect(() => {
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker
-        .register("/sw.js")
-        .then((registration) => {
-          console.log("Service Worker berhasil didaftarkan:", registration);
-        })
-        .catch((error) => {
-          console.error("Pendaftaran Service Worker gagal:", error);
-        });
+        .getRegistrations()
+        .then((regs) => regs.forEach((r) => r.unregister()))
+        .catch(() => {});
+    }
+    if ("caches" in window) {
+      caches.delete("media-cache-v1").catch(() => {});
     }
   }, []);
 
-  // Fungsi untuk pindah ke item berikutnya
-  const goToNextItem = useCallback(() => {
-    if (isTransitioning || !playlist?.Media?.length) return;
-    setIsTransitioning(true);
-    setTimeout(() => {
-      setCurrentIndex((prevIndex) => (prevIndex + 1) % playlist.Media.length);
-      setIsTransitioning(false);
-    }, 500);
-  }, [playlist, isTransitioning]);
-
-  // useEffect untuk mengelola logika pemutaran (gambar & video)
+  // Bersihkan Blob saat halaman ditutup
   useEffect(() => {
-    if (imageTimerRef.current) {
-      clearTimeout(imageTimerRef.current);
-      imageTimerRef.current = null;
-    }
-    if (window.playerKeepAliveInterval) {
-      clearInterval(window.playerKeepAliveInterval);
-      window.playerKeepAliveInterval = null;
-    }
+    const cache = mediaCacheRef.current;
+    return () => pruneCache(cache, new Set());
+  }, []);
 
-    const videoElement = videoRef.current;
-    if (videoElement) {
-      videoElement.onended = null;
-      videoElement.onerror = null;
-      if (!videoElement.paused) {
-        videoElement.pause();
-      }
-    }
+  // --- Item sekarang, berikutnya, dan yang sedang memudar ------------------
+  const current = items.length ? items[playback.index % items.length] : null;
+  const outgoing = playback.outgoing;
+  const outgoingId = outgoing?.item.id;
 
-    const currentItem = playlist?.Media?.[currentIndex];
-    if (!currentItem) return;
+  // Lapisan lama dibuang setelah fade selesai
+  useEffect(() => {
+    if (!playback.ready || !outgoing) return undefined;
+    const seq = outgoing.seq;
+    const t = setTimeout(
+      () => dispatch({ type: "clearOutgoing", seq }),
+      FADE_MS + 100,
+    );
+    return () => clearTimeout(t);
+  }, [playback.ready, outgoing]);
 
-    if (currentItem.type === "image") {
-      const duration = (currentItem.PlaylistMedia?.duration || 10) * 1000;
-      imageTimerRef.current = setTimeout(goToNextItem, duration);
+  // Preload item berikutnya setelah item sekarang benar-benar tampil
+  useEffect(() => {
+    if (!current) return;
+    const cache = mediaCacheRef.current;
+    const next = items[(playback.index + 1) % items.length];
+    pruneCache(cache, new Set([current.id, next.id, outgoingId]));
+    if (!playback.ready || items.length < 2) return;
+    if (next.type === "video") preloadVideo(next, cache);
+    else preloadImage(next, cache);
+  }, [items, current, playback.index, playback.ready, outgoingId]);
 
-      window.playerKeepAliveInterval = setInterval(() => {
-        fetch(`${API_BASE_URL}/api/ping`).catch(() => {});
-      }, 30000);
-    } else if (currentItem.type === "video") {
-      const setupVideoTimeout = setTimeout(() => {
-        const currentVideoElement = videoRef.current;
-        if (currentVideoElement) {
-          currentVideoElement.onended = goToNextItem;
-          currentVideoElement.onerror = (e) => {
-            console.error(
-              "PLAYER ERROR: Gagal memuat video:",
-              currentItem.url,
-              e.target.error
-            );
-            setTimeout(goToNextItem, 1000);
-          };
+  // --- Pelaporan masalah ke server (dibatasi supaya Telegram tidak banjir) --
+  const reportProblem = useCallback(
+    (item, reason) => {
+      console.error("PLAYER:", reason, item.url);
+      const last = reportedRef.current.get(item.url) || 0;
+      if (Date.now() - last < REPORT_THROTTLE_MS) return;
+      reportedRef.current.set(item.url, Date.now());
+      socketRef.current?.emit("player:error", {
+        url: item.url,
+        errorMessage: `${reason} [${deviceId}]`,
+      });
+    },
+    [deviceId],
+  );
 
-          const playPromise = currentVideoElement.play();
-          if (playPromise !== undefined) {
-            playPromise.catch((error) => {
-              if (error.name !== "AbortError") {
-                console.error("Autoplay video gagal:", error);
-                setTimeout(goToNextItem, 500);
-              }
-            });
-          }
-        }
-      }, 100);
-      imageTimerRef.current = setupVideoTimeout;
-    }
+  const handleUnmute = () => setIsMuted(false);
 
-    return () => {
-      if (imageTimerRef.current) clearTimeout(imageTimerRef.current);
-      if (window.playerKeepAliveInterval)
-        clearInterval(window.playerKeepAliveInterval);
-      const videoElem = videoRef.current;
-      if (videoElem && !videoElem.paused) {
-        videoElem.pause();
-      }
-    };
-  }, [currentIndex, playlist, goToNextItem, API_BASE_URL]); // API_BASE_URL ditambahkan untuk "ping"
-
-  const handleUnmute = () => {
-    setIsMuted(false);
-    if (videoRef.current) videoRef.current.muted = false;
-  };
-
-  // --- Render ---
+  // --- Render ---------------------------------------------------------------
   if (error)
     return (
       <div className="player-container">
@@ -211,55 +511,78 @@ function PlayerPage() {
         <p>Memuat playlist untuk perangkat: {deviceId}...</p>
       </div>
     );
-  if (!playlist.Media || playlist.Media.length === 0)
+  if (!current)
     return (
       <div className="player-container">
         <p>Playlist ini kosong.</p>
       </div>
     );
 
-  const currentItem = playlist.Media[currentIndex];
-  if (!currentItem)
-    return (
-      <div className="player-container">
-        <p>Memuat media...</p>
-      </div>
-    );
+  const layers = outgoing
+    ? [
+        {
+          item: outgoing.item,
+          seq: outgoing.seq,
+          active: false,
+          visible: true,
+        },
+        {
+          item: current,
+          seq: playback.seq,
+          active: true,
+          visible: playback.ready,
+        },
+      ]
+    : [
+        {
+          item: current,
+          seq: playback.seq,
+          active: true,
+          visible: playback.ready,
+        },
+      ];
 
   return (
     <div className="player-container">
-      {currentItem.type === "video" && isMuted && (
+      {current.type === "video" && isMuted && (
         <button onClick={handleUnmute} className="unmute-button">
           🔇
         </button>
       )}
 
-      {currentItem.type === "image" && (
-        <img
-          key={currentItem.id}
-          src={currentItem.url}
-          alt={currentItem.filename}
-          className={`player-media ${isTransitioning ? "fading" : ""}`}
-        />
-      )}
-      {currentItem.type === "video" && (
-        <video
-          key={currentItem.id}
-          ref={videoRef}
-          src={currentItem.url}
-          autoPlay
+      {layers.map((layer) => (
+        <MediaLayer
+          key={layer.seq}
+          item={layer.item}
+          active={layer.active}
+          visible={layer.visible}
           muted={isMuted}
-          onError={(e) => {
-            console.error(
-              "PLAYER ERROR: Gagal memuat video:",
-              currentItem.url,
-              e.target.error
+          loop={items.length === 1}
+          cache={mediaCacheRef.current}
+          onReady={() => dispatch({ type: "ready", seq: layer.seq })}
+          onDone={() =>
+            dispatch({
+              type: "advance",
+              seq: layer.seq,
+              length: items.length,
+              item: layer.item,
+            })
+          }
+          onFail={(reason) => {
+            reportProblem(layer.item, reason);
+            setTimeout(
+              () =>
+                dispatch({
+                  type: "advance",
+                  seq: layer.seq,
+                  length: items.length,
+                  item: layer.item,
+                }),
+              SKIP_DELAY_MS,
             );
-            setTimeout(goToNextItem, 1000);
           }}
-          className={`player-media ${isTransitioning ? "fading" : ""}`}
         />
-      )}
+      ))}
     </div>
   );
 }
